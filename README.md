@@ -8,7 +8,7 @@ Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的�
 - 视频详情页原生按钮区提供“加入更多画面”
 - Emby 正在播放时，右下角提供“加入多画面”
 - 最多四路视频，每路声音、播放/暂停、音量和片段循环独立
-- 竖置屏幕或竖向画面格可选择“竖屏填充”，将横屏视频等比例放大铺满；可选左侧、居中、右侧或拖动调整显示范围，各画面独立控制
+- 所有屏幕和视频比例均可选择原比例或铺满，支持1–5倍缩放、水平/垂直位置调整与拖动选择显示范围，各画面独立控制
 - 使用 Emby `ThumbnailSet` 的进度缩略图预览
 - 可配置每路片段 HLS 内存缓存容量上限，关闭画面立即释放
 - 选择循环片段后完整预取对应 HLS 分片，完成后停止服务器转码并从内存循环
@@ -44,7 +44,7 @@ Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的�
 
 ### 下载版
 
-1. 下载 [`dist/EmbyMultiWindowChrome-0.7.29.zip`](dist/EmbyMultiWindowChrome-0.7.29.zip)。
+1. 下载 [`dist/EmbyMultiWindowChrome-0.7.30.zip`](dist/EmbyMultiWindowChrome-0.7.30.zip)。
 2. 解压到一个固定目录。
 3. 打开 `chrome://extensions/`。
 4. 开启“开发者模式”。
@@ -67,6 +67,7 @@ Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的�
 - `bridge.js`：在页面与扩展后台之间传递一次性播放数据
 - `background.js`：创建/聚焦播放器窗口并保存窗口尺寸
 - `player.*`：多画面播放器
+- `portraitfit.js`：所有比例视频的等比例缩放与二维裁切控制
 - `options.*`：设置页
 - `hls.js` / `hls.worker.js`：HLS.js 1.7.0-beta.2 播放器和独立转封装 Worker
 
@@ -103,9 +104,15 @@ HTTP 缓存头控制，扩展无法像 HLS/MSE 一样可靠接管或强制释放
 
 ## 油猴脚本（实验版）
 
-0.7.29 增加竖屏填充与裁切位置选择。默认保持完整画面；竖向显示区域中的横屏视频可
-点击“竖屏填充”启用等比例铺满，再选择左、中、右、滑杆或拖动调整显示范围。该操作
-仅改变本地显示，不改变 Emby 文件、播放时间轴或片段缓存；退出竖向区域时恢复原比例。
+0.7.30 将画面调整扩展到所有屏幕和视频比例。默认保持完整画面，可选择原比例或铺满、
+1–5倍缩放，并通过水平/垂直位置滑杆或拖动调整显示范围；每路视频独立控制。这些操作
+仅改变本地显示，不改变 Emby 文件、播放时间轴或片段缓存。
+
+点击任一路画面的“画面缩放”，选择“适应画面”或“铺满画面”，再在所选模式基础上
+调整100–500%的缩放倍率。水平与垂直位置只在对应方向存在超出显示区域的画面时可调，
+也可开启拖动来选择显示部分。“重置画面”恢复适应画面、100%缩放及水平/垂直居中。
+
+0.7.29 首次增加了竖屏填充与水平裁切；当前版本已扩展为不受横竖屏限制的二维缩放裁切。
 
 0.7.28 精简播放器：保留每路影片标题，去掉窗口外侧留白和圆角边框，显示视频与按需出现的
 播放控件；新建窗口改为 `＋` 图标。右上角 `⛶`、双击视频或按 `F` 可切换整个
@@ -166,7 +173,7 @@ GitHub 不会自动更新 Greasy Fork 站点。升级完成后重新打开播放
 构建命令：`node tools/build-userscript.cjs`。
 Greasy Fork 版：`node tools/build-userscript.cjs --greasyfork`。
 回归测试：`node tests/cache-offline.cjs`、`node tests/userscript-runtime.cjs`、
-`node tests/background-smoke.js`。真实音视频测试：`node tests/offline-loop.cjs`，
+`node tests/background-smoke.js`、`node --test tests/portraitfit.test.cjs`。真实音视频测试：`node tests/offline-loop.cjs`，
 需要 Node.js、Playwright 和 FFmpeg。可用 `EMBY_TEST_BROWSER` 指定浏览器，
 `EMBY_TEST_FFMPEG` 指定 FFmpeg，`EMBY_TEST_FIXTURE` 复用测试媒体。
 入口回归：`node tests/entry-startup.cjs`（需要 Playwright）；可用
