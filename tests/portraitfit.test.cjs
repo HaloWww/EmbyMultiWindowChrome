@@ -12,10 +12,10 @@ class Events {
     }
     removeEventListener(type, fn) { this.listeners.set(type, (this.listeners.get(type) || []).filter(x => x.fn !== fn)); }
     dispatch(type, values = {}) {
-        const event = { target: this, button: 0, pointerId: 1, prevented: false, stopped: false,
+        const event = { target: this, button: 0, pointerId: 1, prevented: false, stopped: false, immediateStopped: false,
             preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; },
-            stopImmediatePropagation() { this.stopped = true; }, ...values };
-        for (const entry of [...(this.listeners.get(type) || [])]) entry.fn(event);
+            stopImmediatePropagation() { this.stopped = this.immediateStopped = true; }, ...values };
+        for (const entry of [...(this.listeners.get(type) || [])]) { entry.fn(event); if (event.immediateStopped) break; }
         return event;
     }
     listenerCount() { return [...this.listeners.values()].reduce((count, value) => count + value.length, 0); }
@@ -71,6 +71,7 @@ class Element extends Events {
     }
     matches(selector) {
         selector = selector.trim();
+        if (selector[0] === '#') return this.id === selector.slice(1);
         if (selector[0] === '.') return this.classList.contains(selector.slice(1));
         if (selector[0] === '[') {
             const match = selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
@@ -496,14 +497,14 @@ test('shared viewport retains clipping until its final zoomed video is reset and
     assert.equal(host.style.getPropertyValue('overflow'), 'visible');
 });
 
-test('loading version 2 replaces a legacy API once; loading version 2 again is idempotent', () => {
+test('loading version 2.1 replaces the previous API once; loading the same version again is idempotent', () => {
     const doc = new Doc(); const pair = addVideo(doc); const win = doc.defaultView;
     let removed = 0, oldAttach = 0;
-    win.EmbyPortraitFit = { version: '1.0.0', attach() { oldAttach++; }, detach(target) { assert.equal(target, doc); removed++; } };
+    win.EmbyPortraitFit = { version: '2.0.0', attach() { oldAttach++; }, detach(target) { assert.equal(target, doc); removed++; } };
     const context = vm.createContext({ window: win, document: doc, console, WeakMap, JSON, isFinite });
     const source = fs.readFileSync(path.join(__dirname, '../portraitfit.js'), 'utf8');
     vm.runInContext(source, context);
-    assert.equal(removed, 1); assert.equal(oldAttach, 0); assert.equal(win.EmbyPortraitFit.version, '2.0.0');
+    assert.equal(removed, 1); assert.equal(oldAttach, 0); assert.equal(win.EmbyPortraitFit.version, '2.1.0');
     const count = pair.video.listenerCount() + doc.listenerCount();
     vm.runInContext(source, context);
     assert.equal(pair.video.listenerCount() + doc.listenerCount(), count);
@@ -522,4 +523,264 @@ test('tool keyboard events keep native range and button defaults without reachin
     }
     const event = tools.dispatch('keydown', { key: ' ', target: findButton(doc, '重置画面') });
     assert.equal(event.stopped, true); assert.equal(event.prevented, false);
+});
+
+function squareHarness() {
+    return harness({ setup(video, host) {
+        host.className = 'tile'; video.videoWidth = video.videoHeight = 1000;
+        host.rect = video.rect = { left: 0, top: 0, width: 800, height: 800 };
+    } });
+}
+
+function wheel(doc, video, values = {}) {
+    return doc.dispatch('wheel', { target: video, clientX: 400, clientY: 400, deltaX: 0, deltaY: -100, deltaMode: 0, ...values });
+}
+
+function middleDown(doc, video, values = {}) {
+    return doc.dispatch('pointerdown', { target: video, clientX: 400, clientY: 400, button: 1, buttons: 4, pointerType: 'mouse', ...values });
+}
+
+test('wheel zooms only the hovered video, saves preferences and leaves playback and the editor unchanged', () => {
+    const { api, doc, video, host } = squareHarness();
+    host.rect = video.rect = { left: 0, top: 0, width: 400, height: 400 };
+    const second = addVideo(doc, 'tile');
+    second.host.rect = second.video.rect = { left: 400, top: 0, width: 400, height: 400 };
+    api.attach(doc); video.currentTime = 123; video.paused = false; video.volume = .7;
+    let playerWheel = 0; doc.addEventListener('wheel', () => playerWheel++);
+    const event = wheel(doc, video, { clientX: 200, clientY: 200 });
+    assert.equal(event.prevented, true); assert.equal(event.immediateStopped, true); assert.equal(playerWheel, 0);
+    assert.ok(api.getState(video).zoom > 1 && api.getState(video).zoom < 1.2);
+    assert.equal(api.getState(second.video).zoom, 1); assert.equal(api.getState(video).editing, false);
+    assert.equal(doc.querySelectorAll('.embyPortraitFitPanel').every(panel => panel.hidden), true);
+    assert.equal(video.currentTime, 123); assert.equal(video.paused, false); assert.equal(video.volume, .7);
+    const firstZoom = api.getState(video).zoom;
+    wheel(doc, second.video, { clientX: 600, clientY: 200 });
+    assert.equal(api.getState(video).zoom, firstZoom); assert.ok(api.getState(second.video).zoom > 1);
+    const saved = JSON.parse(doc.storage.get('embyPortraitFit.v1'));
+    assert.equal(saved.zoom, api.getState(second.video).zoom);
+    const options = doc.listeners.get('wheel')[0].options;
+    assert.equal(options.capture, true); assert.equal(options.passive, false);
+});
+
+test('wheel keeps the source point under the pointer continuous through zoom in and out', () => {
+    const { api, doc, video } = squareHarness();
+    api.set(video, { mode: 'contain', zoom: 2, x: 30, y: 70 });
+    function sourcePoint() {
+        const state = api.getState(video), shape = api.geometry(1000, 1000, 800, 800, state.x, state.y, state.zoom, state.mode);
+        return { x: shape.sourceLeft + 240 / shape.scale, y: shape.sourceTop + 560 / shape.scale };
+    }
+    const before = sourcePoint();
+    wheel(doc, video, { clientX: 240, clientY: 560 });
+    const enlarged = sourcePoint();
+    assert.ok(Math.abs(enlarged.x - before.x) < .000001); assert.ok(Math.abs(enlarged.y - before.y) < .000001);
+    wheel(doc, video, { clientX: 240, clientY: 560, deltaY: 100 });
+    const after = sourcePoint();
+    assert.ok(Math.abs(after.x - before.x) < .000001); assert.ok(Math.abs(after.y - before.y) < .000001);
+    assert.ok(Math.abs(api.getState(video).zoom - 2) < .000001);
+    assert.ok(Math.abs(api.getState(video).x - 30) < .000001); assert.ok(Math.abs(api.getState(video).y - 70) < .000001);
+    api.set(video, { zoom: 1, x: 50, y: 50 });
+    wheel(doc, video, { clientX: 0, clientY: 0 });
+    assert.equal(api.getState(video).x, 0); assert.equal(api.getState(video).y, 0);
+    wheel(doc, video, { clientX: 0, clientY: 0, deltaY: 100 });
+    assert.equal(api.getState(video).zoom, 1); assert.equal(api.getState(video).x, 50); assert.equal(api.getState(video).y, 50);
+});
+
+test('wheel normalizes pixel, line and page deltas, stays smooth and clamps both zoom boundaries', () => {
+    const { api, doc, video } = squareHarness();
+    wheel(doc, video, { deltaY: -48 }); const pixels = api.getState(video).zoom;
+    api.set(video, { zoom: 1 }); wheel(doc, video, { deltaY: -3, deltaMode: 1 });
+    assert.ok(Math.abs(api.getState(video).zoom - pixels) < .000001);
+    api.set(video, { zoom: 1 }); wheel(doc, video, { deltaY: -1, deltaMode: 2 }); const page = api.getState(video).zoom;
+    api.set(video, { zoom: 1 }); wheel(doc, video, { deltaY: -10000 });
+    assert.equal(api.getState(video).zoom, page); assert.ok(page < 1.2);
+    api.set(video, { zoom: 1 }); wheel(doc, video, { deltaY: -.5 });
+    assert.ok(api.getState(video).zoom > 1 && api.getState(video).zoom < 1.002);
+    api.set(video, { zoom: 4.99 }); wheel(doc, video); assert.equal(api.getState(video).zoom, 5);
+    assert.equal(wheel(doc, video).prevented, true); assert.equal(api.getState(video).zoom, 5);
+    api.set(video, { zoom: 1.01 }); wheel(doc, video, { deltaY: 100 }); assert.equal(api.getState(video).zoom, 1);
+    assert.equal(wheel(doc, video, { deltaY: 100 }).prevented, true); assert.equal(api.getState(video).zoom, 1);
+});
+
+test('horizontal scroll and browser zoom modifiers pass through without changing video geometry', () => {
+    const { api, doc, video } = squareHarness();
+    for (const values of [{ deltaX: 40, deltaY: 0 }, { deltaX: 80, deltaY: 10 }, { deltaX: -50, deltaY: -50 },
+        { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { deltaY: 0 }, { deltaY: NaN }]) {
+        const event = wheel(doc, video, values);
+        assert.equal(event.prevented, false); assert.equal(event.stopped, false); assert.equal(api.getState(video).zoom, 1);
+    }
+    assert.equal(wheel(doc, video, { deltaX: 20, deltaY: -80 }).prevented, true);
+    assert.ok(api.getState(video).zoom > 1);
+});
+
+test('direct gestures leave all player controls, floating panels, links and non-video gaps alone', () => {
+    const { api, doc, video, host } = squareHarness();
+    const targets = [];
+    for (const [tag, className] of [['button', ''], ['input', ''], ['select', ''], ['a', ''], ['div', 'controls'],
+        ['div', 'drag-handle'], ['div', 'close'], ['div', 'status'], ['div', 'embyPortraitFitTools']]) {
+        const parent = doc.createElement(tag); parent.className = className; host.appendChild(parent);
+        const child = doc.createElement('span'); parent.appendChild(child); targets.push(child);
+    }
+    const windowTools = doc.createElement('div'); windowTools.id = 'windowTools'; doc.body.appendChild(windowTools); targets.push(windowTools);
+    const gap = doc.createElement('div'); doc.body.appendChild(gap); targets.push(gap);
+    for (const target of targets) {
+        assert.equal(wheel(doc, target).prevented, false);
+        assert.equal(middleDown(doc, target).prevented, false);
+        assert.equal(doc.dispatch('mousedown', { target, button: 1, clientX: 400, clientY: 400 }).prevented, false);
+        assert.equal(doc.dispatch('auxclick', { target, button: 1, clientX: 400, clientY: 400 }).prevented, false);
+    }
+    assert.equal(api.getState(video).zoom, 1); assert.equal(video.pointerCaptured, undefined);
+    video.videoWidth = 0; api.attach(doc);
+    assert.equal(wheel(doc, video).prevented, false); assert.equal(middleDown(doc, video).prevented, false);
+});
+
+test('hit testing uses the clipped layout viewport, not a scaled bounding box or offscreen ancestor area', () => {
+    const { api, doc, video, host } = squareHarness();
+    const wrapper = doc.createElement('div'); wrapper.rect = { left: 0, top: 0, width: 300, height: 800 };
+    wrapper.style.setProperty('overflow', 'hidden'); doc.body.appendChild(wrapper); wrapper.appendChild(host);
+    api.set(video, { zoom: 5 }); video.simulateTransform = true;
+    assert.ok(video.getBoundingClientRect().right > 800);
+    assert.equal(wheel(doc, video, { clientX: 400 }).prevented, false);
+    assert.equal(middleDown(doc, video, { clientX: 400 }).prevented, false);
+    assert.equal(wheel(doc, video, { clientX: 200 }).prevented, true);
+    wrapper.style.removeProperty('overflow');
+    assert.equal(wheel(doc, video, { clientX: 800 }).prevented, false);
+    host.hidden = true;
+    assert.equal(wheel(doc, video, { clientX: 200 }).prevented, false);
+});
+
+test('middle press at 1x suppresses browser autoscroll without opening an editor or changing playback', () => {
+    const { api, doc, video } = squareHarness(); video.currentTime = 90;
+    assert.equal(middleDown(doc, video).prevented, true); assert.equal(video.pointerCaptured, 1);
+    assert.equal(doc.dispatch('mousedown', { target: video, button: 1, clientX: 400, clientY: 400 }).prevented, true);
+    doc.dispatch('pointermove', { target: video, buttons: 4, clientX: 500, clientY: 200 });
+    assert.equal(api.getState(video).zoom, 1); assert.equal(api.getState(video).x, 50); assert.equal(api.getState(video).y, 50);
+    assert.equal(api.getState(video).editing, false); assert.equal(video.currentTime, 90);
+    assert.equal(doc.dispatch('pointerup', { target: video, button: 1, buttons: 0 }).prevented, true);
+    assert.equal(video.pointerCaptured, null); assert.equal(video.style.getPropertyValue('cursor'), 'crosshair');
+    const outside = doc.createElement('a'); doc.body.appendChild(outside);
+    assert.equal(doc.dispatch('auxclick', { target: outside, button: 1, clientX: 890, clientY: 100 }).prevented, true);
+});
+
+test('middle dragging pans both axes of its own video, clamps edges and suppresses the matching auxclick outside', () => {
+    const { api, doc, video } = squareHarness();
+    const second = addVideo(doc, 'tile'); second.host.rect = second.video.rect = { left: 800, top: 0, width: 100, height: 800 };
+    api.attach(doc); api.set(video, { zoom: 2, x: 50, y: 50 }); video.currentTime = 12;
+    let playerPointer = 0; doc.addEventListener('pointerdown', () => playerPointer++);
+    assert.equal(middleDown(doc, video).immediateStopped, true); assert.equal(playerPointer, 0);
+    assert.equal(video.style.getPropertyValue('cursor'), 'grabbing');
+    assert.equal(doc.dispatch('pointermove', { target: second.video, buttons: 4, clientX: 480, clientY: 240 }).prevented, true);
+    assert.equal(api.getState(video).x, 40); assert.equal(api.getState(video).y, 70);
+    assert.equal(api.getState(second.video).x, 50); assert.equal(api.getState(second.video).zoom, 1);
+    doc.dispatch('pointermove', { target: video, buttons: 4, clientX: 4000, clientY: -4000 });
+    assert.equal(api.getState(video).x, 0); assert.equal(api.getState(video).y, 100); assert.equal(video.currentTime, 12);
+    doc.dispatch('pointerup', { target: video, button: 1, buttons: 0 });
+    const link = doc.createElement('a'); doc.body.appendChild(link);
+    assert.equal(doc.dispatch('auxclick', { target: link, button: 1, clientX: 890, clientY: 100 }).prevented, true);
+    assert.equal(doc.dispatch('auxclick', { target: link, button: 1, clientX: 890, clientY: 100 }).prevented, false);
+    assert.equal(video.pointerCaptured, null); assert.equal(api.getState(video).editing, false);
+    assert.equal(video.style.getPropertyValue('cursor'), 'crosshair');
+});
+
+test('middle gesture keeps the explicit left-button editing mode independent', () => {
+    const { api, doc, video } = squareHarness(); api.set(video, { zoom: 2 });
+    assert.equal(doc.dispatch('pointerdown', { target: video, button: 0, clientX: 400, clientY: 400 }).prevented, false);
+    assert.equal(doc.dispatch('dblclick', { target: video, clientX: 400, clientY: 400 }).prevented, false);
+    findButton(doc, '画面缩放').dispatch('click'); findButton(doc, '拖动选择画面').dispatch('click');
+    middleDown(doc, video); assert.equal(api.getState(video).editing, true);
+    doc.dispatch('pointermove', { target: video, buttons: 4, clientX: 480, clientY: 320 });
+    doc.dispatch('pointerup', { target: video, button: 1, buttons: 0 });
+    assert.equal(api.getState(video).editing, true); assert.ok(findButton(doc, '完成画面选择'));
+    assert.equal(video.style.getPropertyValue('cursor'), 'grab');
+    doc.dispatch('pointerdown', { target: video, button: 0, clientX: 400, clientY: 400 });
+    doc.dispatch('pointermove', { target: video, buttons: 1, clientX: 480, clientY: 400 });
+    assert.equal(api.getState(video).x, 30);
+});
+
+test('cancel, lost capture, window blur, compatible mouseup and a missing middle button each end panning', () => {
+    for (const reason of ['pointercancel', 'lostpointercapture', 'blur', 'mouseup', 'missing-button']) {
+        const { api, doc, win, video } = squareHarness(); api.set(video, { zoom: 2 }); middleDown(doc, video);
+        // Both middle and left are held; the middle gesture is still active.
+        doc.dispatch('pointermove', { target: video, buttons: 5, clientX: 440, clientY: 360 });
+        assert.equal(api.getState(video).x, 45); assert.equal(api.getState(video).y, 55);
+        if (reason === 'blur') win.dispatch('blur');
+        else if (reason === 'missing-button') doc.dispatch('pointermove', { target: video, buttons: 1, clientX: 600, clientY: 200 });
+        else doc.dispatch(reason, { target: video, button: 1, buttons: 1 });
+        assert.equal(video.pointerCaptured, null, reason); assert.equal(video.style.getPropertyValue('cursor'), 'crosshair', reason);
+        doc.dispatch('pointermove', { target: video, buttons: 4, clientX: 700, clientY: 100 });
+        assert.equal(api.getState(video).x, 45, reason); assert.equal(api.getState(video).y, 55, reason);
+        const control = doc.createElement('button'); doc.body.appendChild(control);
+        if (reason !== 'mouseup') assert.equal(doc.dispatch('auxclick', { target: control, button: 1 }).prevented, false, reason);
+    }
+});
+
+test('middle dragging ignores unrelated pointers and clears pending auxclick on a new control press', () => {
+    const { api, doc, video } = squareHarness(); api.set(video, { zoom: 2 }); middleDown(doc, video);
+    assert.equal(doc.dispatch('pointermove', { target: video, pointerId: 2, buttons: 4, clientX: 500, clientY: 300 }).prevented, false);
+    doc.dispatch('pointerup', { target: video, pointerId: 2, button: 1 });
+    assert.equal(video.pointerCaptured, 1); assert.equal(api.getState(video).x, 50);
+    doc.dispatch('pointerup', { target: video, button: 1 });
+    const control = doc.createElement('a'); doc.body.appendChild(control);
+    assert.equal(middleDown(doc, control).prevented, false);
+    assert.equal(doc.dispatch('auxclick', { target: control, button: 1 }).prevented, false);
+});
+
+test('source changes, end, reset, removal and detach clear an active middle gesture and restore its temporary cursor', () => {
+    for (const reason of ['source', 'ended', 'emptied', 'reset', 'removal', 'detach']) {
+        const { api, doc, video, host } = squareHarness(); api.set(video, { zoom: 2 }); middleDown(doc, video);
+        doc.dispatch('pointermove', { target: video, buttons: 4, clientX: 440, clientY: 360 });
+        if (reason === 'source') { video.setAttribute('src', 'next.mp4'); video.currentSrc = 'next.mp4'; video.dispatch('loadedmetadata'); }
+        else if (reason === 'reset') findButton(doc, '重置画面').dispatch('click');
+        else if (reason === 'removal') { host.remove(); api.attach(doc); }
+        else if (reason === 'detach') api.detach(doc);
+        else video.dispatch(reason);
+        const before = api.getState(video);
+        doc.dispatch('pointermove', { target: video, buttons: 4, clientX: 700, clientY: 100 });
+        const after = api.getState(video);
+        assert.equal(before?.x, after?.x, reason); assert.equal(before?.y, after?.y, reason);
+        assert.equal(video.pointerCaptured, null, reason); assert.equal(video.style.getPropertyValue('cursor'), 'crosshair', reason);
+        assert.ok(!after || !after.editing, reason);
+        const control = doc.createElement('a'); doc.body.appendChild(control);
+        assert.equal(doc.dispatch('auxclick', { target: control, button: 1 }).prevented, false, reason);
+        if (reason === 'detach') assert.equal(doc.listenerCount(), 0);
+    }
+});
+
+test('native video fullscreen gestures escape the original tile clip and container fullscreen escapes outer clips', () => {
+    const { api, doc, video, host } = squareHarness();
+    host.rect = { left: 0, top: 0, width: 200, height: 300 }; host.style.setProperty('overflow', 'hidden');
+    video.rect = { left: 0, top: 0, width: 900, height: 1600 };
+    doc.fullscreenElement = video; doc.dispatch('fullscreenchange'); doc.flush();
+    assert.equal(wheel(doc, video, { clientX: 700, clientY: 800 }).prevented, true);
+    assert.ok(api.getState(video).zoom > 1);
+    assert.equal(middleDown(doc, video, { clientX: 700, clientY: 800 }).prevented, true);
+    doc.dispatch('pointerup', { target: video, button: 1 });
+    doc.fullscreenElement = null; doc.dispatch('fullscreenchange'); doc.flush();
+    const outer = doc.createElement('div'); outer.rect = { left: 0, top: 0, width: 200, height: 300 };
+    outer.style.setProperty('overflow', 'hidden'); doc.body.appendChild(outer); outer.appendChild(host);
+    host.rect = video.rect = { left: 0, top: 0, width: 800, height: 800 };
+    doc.fullscreenElement = host; doc.dispatch('fullscreenchange'); doc.flush();
+    assert.equal(wheel(doc, video, { clientX: 700, clientY: 700 }).prevented, true);
+});
+
+test('Escape cancels a middle pan even without an open panel and leaves native Escape behavior available', () => {
+    const { api, doc, video } = squareHarness(); api.set(video, { zoom: 2 }); middleDown(doc, video);
+    const event = doc.dispatch('keydown', { key: 'Escape' });
+    assert.equal(event.prevented, false); assert.equal(video.pointerCaptured, null);
+    doc.dispatch('pointermove', { target: video, buttons: 4, clientX: 700, clientY: 100 });
+    assert.equal(api.getState(video).x, 50); assert.equal(api.getState(video).y, 50);
+    assert.equal(api.getState(video).editing, false); assert.equal(video.style.getPropertyValue('cursor'), 'crosshair');
+});
+
+test('releasing capture can synchronously dispatch lostpointercapture without recursion or losing auxclick suppression', () => {
+    const { api, doc, video } = squareHarness(); api.set(video, { zoom: 2 });
+    let releases = 0;
+    video.releasePointerCapture = id => {
+        releases++; video.pointerCaptured = null;
+        doc.dispatch('lostpointercapture', { target: video, pointerId: id });
+    };
+    middleDown(doc, video); doc.dispatch('pointerup', { target: video, button: 1 });
+    assert.equal(releases, 1); assert.equal(video.pointerCaptured, null);
+    const outside = doc.createElement('a'); doc.body.appendChild(outside);
+    assert.equal(doc.dispatch('auxclick', { target: outside, button: 1 }).prevented, true);
+    assert.equal(video.style.getPropertyValue('cursor'), 'crosshair');
 });

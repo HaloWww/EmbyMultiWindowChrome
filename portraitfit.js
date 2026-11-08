@@ -2,7 +2,7 @@
     'use strict';
 
     if (window.EmbyPortraitFit && typeof window.EmbyPortraitFit.attach === 'function') {
-        if (window.EmbyPortraitFit.version === '2.0.0') {
+        if (window.EmbyPortraitFit.version === '2.1.0') {
             window.EmbyPortraitFit.attach(document);
             return;
         }
@@ -182,11 +182,19 @@
         return value && value !== 'none' ? value : '';
     }
 
-    function finishDrag(controller) {
-        if (controller.drag && controller.drag.target && controller.drag.target.releasePointerCapture) {
-            try { controller.drag.target.releasePointerCapture(controller.drag.id); } catch (error) {}
-        }
+    function finishDrag(controller, allowAuxclick) {
+        var drag = controller.drag;
         controller.drag = null;
+        if (controller.context.middleAux && controller.context.middleAux.controller === controller) controller.context.middleAux = null;
+        if (drag && drag.kind === 'middle' && allowAuxclick) {
+            // auxclick follows pointerup, including when capture retargets the
+            // release outside the tile. Do not retain it for a later gesture.
+            controller.context.middleAux = { controller: controller, until: Date.now() + 500 };
+        }
+        // Clear state before release: lostpointercapture can be synchronous.
+        if (drag && drag.target && drag.target.releasePointerCapture) {
+            try { drag.target.releasePointerCapture(drag.id); } catch (error) {}
+        }
     }
 
     function closePanel(controller) {
@@ -350,7 +358,12 @@
         controller.geometry = geometry(video.videoWidth, video.videoHeight, rect.width, rect.height, controller.x, controller.y, controller.zoom, controller.mode);
         var apply = controller.visible && controller.geometry.eligible;
         var movable = apply && (controller.geometry.overflowX > 0 || controller.geometry.overflowY > 0);
-        if (!movable) { controller.editing = false; finishDrag(controller); }
+        if (!movable) {
+            controller.editing = false;
+            // Still own a middle press over a loaded 1x video, so trying to
+            // pan cannot start the browser's automatic page scrolling.
+            if (controller.drag && controller.drag.kind !== 'middle') finishDrag(controller);
+        }
         if (apply) {
             captureStyles(controller);
             var position = controller.geometry.x + '% ' + controller.geometry.y + '%';
@@ -377,7 +390,9 @@
             // Emby and the multiwindow player already use this 100% layout.
             if (controller.zoom > 1 || controller.editing) prepareHost(controller, view.host);
             else releaseHost(controller);
-            video.style.setProperty('cursor', controller.editing ? 'grab' : controller.original.cursor.value, controller.editing ? 'important' : controller.original.cursor.priority);
+            var middleDragging = controller.drag && controller.drag.kind === 'middle';
+            video.style.setProperty('cursor', middleDragging ? 'grabbing' : controller.editing ? 'grab' : controller.original.cursor.value,
+                middleDragging || controller.editing ? 'important' : controller.original.cursor.priority);
             video.style.setProperty('touch-action', controller.editing ? 'none' : controller.original['touch-action'].value, controller.editing ? 'important' : controller.original['touch-action'].priority);
             controller.applied = true;
         } else {
@@ -412,7 +427,7 @@
         ui.drag.setAttribute('aria-pressed', String(controller.editing));
         text(ui.drag, controller.editing ? '完成画面选择' : '拖动选择画面');
         text(ui.hint, controller.editing ? '拖动画面选择裁切位置；点击完成或按 Esc 退出。'
-            : apply ? '倍率基于适应或铺满画面；仅在画面溢出的方向移动裁切位置。' : '读取视频尺寸后即可调整画面。');
+            : apply ? '画面上滚轮缩放，按住鼠标中键拖动平移；倍率基于适应或铺满画面。' : '读取视频尺寸后即可调整画面。');
         mountTools(controller, rect);
     }
 
@@ -478,17 +493,79 @@
         context.pending = context.win.requestAnimationFrame(function () { context.pending = 0; refresh(context); });
     }
 
-    function selectionController(context, event) {
-        if (event.target.closest && event.target.closest('button,input,select,a,[role="slider"],.embyPortraitFitTools,.drag-handle,.close,.controls,.videoOsdPositionContainer')) return null;
+    function eventTarget(event) {
+        return event.target && event.target.nodeType === 3 ? event.target.parentElement : event.target;
+    }
+
+    function selectionController(context, event, direct) {
+        var target = eventTarget(event);
+        if (!target || !target.closest || target.closest('button,input,select,textarea,label,a,[role="slider"],[role="button"],[contenteditable],.embyPortraitFitTools,.drag-handle,.close,.controls,.status,#windowTools,.videoOsdPositionContainer')) return null;
         return context.items.slice().reverse().filter(function (controller) {
-            if (!controller.applied || !controller.editing) return false;
+            if (!controller.applied || (!direct && !controller.editing) || !visible(controller.video)) return false;
             var rect = controller.viewport;
             if (!rect) return false;
-            var targetTile = event.target.closest && event.target.closest('.tile');
+            var targetTile = target.closest('.tile');
             var ownTile = controller.video.closest('.tile');
             if (targetTile && targetTile !== ownTile) return false;
-            return event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
+            var fullscreen = context.doc.fullscreenElement || context.doc.webkitFullscreenElement;
+            var nativeFullscreen = fullscreen === controller.video;
+            // A grid gap, a separate overlay or an enlarged sibling video's
+            // bounding box is not the visible viewport of this video.
+            var host = controller.video.closest('[data-emby-portrait-viewport], .tile');
+            if (direct && (nativeFullscreen ? target !== controller.video : host && !host.contains(target))) return false;
+            var left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+            var right = Math.min(context.win.innerWidth, rect.right), bottom = Math.min(context.win.innerHeight, rect.bottom);
+            for (var parent = nativeFullscreen ? null : controller.video.parentElement; parent && parent !== context.doc.documentElement; parent = parent.parentElement) {
+                var computed = context.win.getComputedStyle && context.win.getComputedStyle(parent);
+                if (!computed) continue;
+                var overflow = computed.getPropertyValue('overflow');
+                var clipX = /hidden|clip|scroll|auto/.test(computed.getPropertyValue('overflow-x') || overflow);
+                var clipY = /hidden|clip|scroll|auto/.test(computed.getPropertyValue('overflow-y') || overflow);
+                if (clipX || clipY) {
+                    var box = parent.getBoundingClientRect();
+                    if (clipX) { left = Math.max(left, box.left + (parent.clientLeft || 0)); right = Math.min(right, box.left + (parent.clientLeft || 0) + parent.clientWidth); }
+                    if (clipY) { top = Math.max(top, box.top + (parent.clientTop || 0)); bottom = Math.min(bottom, box.top + (parent.clientTop || 0) + parent.clientHeight); }
+                }
+                // Fullscreen top-layer elements escape all ancestors above
+                // their fullscreen root, including the tile's old clip box.
+                if (parent === fullscreen) break;
+            }
+            return event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom;
         })[0] || null;
+    }
+
+    function stopGestureEvent(event) {
+        event.preventDefault(); event.stopImmediatePropagation();
+    }
+
+    function zoomAtPointer(controller, zoom, clientX, clientY) {
+        var before = controller.geometry, rect = controller.viewport;
+        var after = geometry(controller.video.videoWidth, controller.video.videoHeight, rect.width, rect.height,
+            controller.x, controller.y, zoom, controller.mode);
+        function position(extent, sourceExtent, pointer, overflow, oldOverflow, oldPosition) {
+            if (!overflow) return 50;
+            var oldSize = sourceExtent * before.scale;
+            var oldStart = oldOverflow ? -oldOverflow * oldPosition / 100 : (extent - oldSize) / 2;
+            var newStart = pointer - (pointer - oldStart) * after.scale / before.scale;
+            return clamp(-newStart / overflow * 100);
+        }
+        return { zoom: zoom,
+            x: position(rect.width, controller.video.videoWidth, clientX - rect.left, after.overflowX, before.overflowX, before.x),
+            y: position(rect.height, controller.video.videoHeight, clientY - rect.top, after.overflowY, before.overflowY, before.y) };
+    }
+
+    function beginDrag(controller, event, kind) {
+        controller.context.items.forEach(function (item) {
+            if (item !== controller && item.drag && item.drag.id === event.pointerId) { finishDrag(item); update(item); }
+        });
+        finishDrag(controller);
+        controller.drag = { kind: kind, startX: event.clientX, startY: event.clientY, x: controller.geometry.x, y: controller.geometry.y,
+            id: event.pointerId, target: eventTarget(event) };
+        if (controller.drag.target.setPointerCapture) {
+            try { controller.drag.target.setPointerCapture(event.pointerId); } catch (error) {}
+        }
+        if (kind === 'middle') update(controller);
+        stopGestureEvent(event);
     }
 
     function attach(doc) {
@@ -496,7 +573,7 @@
         var existing = documents.get(doc);
         if (existing && !existing.destroyed) { refresh(existing); return existing.handle; }
         if (!doc.defaultView) return null;
-        var context = { doc: doc, win: doc.defaultView, cleanup: [], items: [], children: [], pending: 0, destroyed: false };
+        var context = { doc: doc, win: doc.defaultView, cleanup: [], items: [], children: [], pending: 0, destroyed: false, middleAux: null };
         documents.set(doc, context); contextList.push(context);
         context.handle = { refresh: function () { refresh(context); }, destroy: function () { detach(doc); } };
         var changed = function () { schedule(context); };
@@ -506,15 +583,55 @@
         listen(doc, 'load', function (event) { if (event.target && event.target.tagName === 'IFRAME') schedule(context); }, true, context.cleanup);
         listen(doc, 'keydown', function (event) {
             if (event.key !== 'Escape') return;
-            context.items.forEach(function (controller) { if (controller.open) closePanel(controller); });
+            context.middleAux = null;
+            context.items.forEach(function (controller) {
+                if (controller.open) closePanel(controller);
+                else if (controller.drag) { finishDrag(controller); update(controller); }
+            });
         }, true, context.cleanup);
+        listen(doc, 'wheel', function (event) {
+            // Preserve browser pinch/zoom and horizontal scrolling. Small
+            // touchpad deltas remain smooth; a page/notch can never jump 5x.
+            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+            var delta = Number(event.deltaY), horizontal = Number(event.deltaX) || 0;
+            if (!isFinite(delta) || !delta || Math.abs(horizontal) >= Math.abs(delta)) return;
+            var item = selectionController(context, event, true);
+            if (!item) return;
+            update(item);
+            if (!item.applied) return;
+            var unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? item.viewport.height : 1;
+            var pixels = Math.max(-100, Math.min(100, delta * unit));
+            var zoom = zoomValue(item.zoom * Math.exp(-pixels * .0015));
+            if (Math.abs(zoom - item.zoom) > .000001) {
+                finishDrag(item);
+                change(item, zoomAtPointer(item, zoom, event.clientX, event.clientY));
+            }
+            stopGestureEvent(event);
+        }, { capture: true, passive: false }, context.cleanup);
         listen(doc, 'pointerdown', function (event) {
+            context.middleAux = null;
+            if (event.button === 1 && (!event.pointerType || event.pointerType === 'mouse')) {
+                var middle = selectionController(context, event, true);
+                if (middle) { update(middle); if (middle.applied) beginDrag(middle, event, 'middle'); }
+                return;
+            }
             if (event.button != null && event.button !== 0) return;
             var item = selectionController(context, event);
             if (!item) return;
-            item.drag = { startX: event.clientX, startY: event.clientY, x: item.x, y: item.y, id: event.pointerId, target: event.target };
-            if (event.target.setPointerCapture) { try { event.target.setPointerCapture(event.pointerId); } catch (error) {} }
-            event.preventDefault(); event.stopImmediatePropagation();
+            beginDrag(item, event, 'edit');
+        }, { capture: true, passive: false }, context.cleanup);
+        // Cancel the mouse default as well as pointerdown: browser automatic
+        // scrolling is a mousedown/auxclick action on some platforms.
+        listen(doc, 'mousedown', function (event) {
+            if (event.button !== 1) return;
+            var active = context.items.some(function (item) { return item.drag && item.drag.kind === 'middle'; });
+            if (active || selectionController(context, event, true)) stopGestureEvent(event);
+        }, { capture: true, passive: false }, context.cleanup);
+        listen(doc, 'auxclick', function (event) {
+            if (event.button !== 1) return;
+            var pending = context.middleAux && context.middleAux.until >= Date.now();
+            context.middleAux = null;
+            if (pending || selectionController(context, event, true)) stopGestureEvent(event);
         }, { capture: true, passive: false }, context.cleanup);
         listen(doc, 'click', function (event) {
             if (selectionController(context, event)) { event.preventDefault(); event.stopImmediatePropagation(); }
@@ -525,22 +642,46 @@
         listen(doc, 'pointermove', function (event) {
             context.items.forEach(function (controller) {
                 if (!controller.drag || controller.drag.id !== event.pointerId) return;
+                if (controller.drag.kind === 'middle' && event.buttons != null && !(event.buttons & 4)) {
+                    finishDrag(controller); update(controller); return;
+                }
                 var shape = controller.geometry, values = {};
                 if (shape.overflowX > 0) values.x = controller.drag.x - (event.clientX - controller.drag.startX) / shape.overflowX * 100;
                 if (shape.overflowY > 0) values.y = controller.drag.y - (event.clientY - controller.drag.startY) / shape.overflowY * 100;
                 change(controller, values);
-                event.preventDefault(); event.stopImmediatePropagation();
+                stopGestureEvent(event);
             });
         }, { capture: true, passive: false }, context.cleanup);
         ['pointerup', 'pointercancel'].forEach(function (name) {
             listen(doc, name, function (event) {
                 context.items.forEach(function (controller) {
                     if (controller.drag && controller.drag.id === event.pointerId) {
-                        finishDrag(controller); event.preventDefault(); event.stopImmediatePropagation();
+                        finishDrag(controller, name === 'pointerup'); update(controller); stopGestureEvent(event);
                     }
                 });
             }, true, context.cleanup);
         });
+        // Releasing only the middle button while another button remains held
+        // need not emit pointerup. Mouseup is the compatible final safeguard.
+        listen(doc, 'mouseup', function (event) {
+            if (event.button !== 1) return;
+            context.items.forEach(function (controller) {
+                if (controller.drag && controller.drag.kind === 'middle') {
+                    finishDrag(controller, true); update(controller); stopGestureEvent(event);
+                }
+            });
+        }, true, context.cleanup);
+        listen(doc, 'lostpointercapture', function (event) {
+            context.items.forEach(function (controller) {
+                if (controller.drag && controller.drag.id === event.pointerId) { finishDrag(controller); update(controller); }
+            });
+        }, true, context.cleanup);
+        listen(context.win, 'blur', function () {
+            context.middleAux = null;
+            context.items.forEach(function (controller) {
+                if (controller.drag) { finishDrag(controller); update(controller); }
+            });
+        }, false, context.cleanup);
         if (context.win.MutationObserver) {
             context.observer = new context.win.MutationObserver(changed);
             // Observing Document, rather than its current documentElement, also
@@ -568,7 +709,7 @@
     }
 
     window.EmbyPortraitFit = {
-        version: '2.0.0', attach: attach, detach: detach, geometry: geometry,
+        version: '2.1.0', attach: attach, detach: detach, geometry: geometry,
         set: function (video, values) {
             attach(video.ownerDocument);
             var controller = controllers.get(video);

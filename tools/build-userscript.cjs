@@ -11,7 +11,7 @@ const header = `// ==UserScript==
 // @version      ${version}
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  Emby 四画面播放、片段离线内存循环、任意比例视频缩放与二维裁切和独立播放窗口
+// @description  Emby 四画面播放、片段离线内存循环、滚轮缩放与中键二维平移和独立播放窗口
 // @match        http://*/*
 // @match        https://*/*
 // @run-at       document-start
