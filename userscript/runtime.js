@@ -250,6 +250,10 @@ if (mode === 'player' || mode === 'options') {
 
 if (mode === 'player') { whenDocumentReady(() => {
     mountPage(PLAYER_HTML, PLAYER_CSS);
+    // mountPage replaces documentElement; initialize against the final player
+    // document so the independent video controllers observe its tile lifetime.
+    runPortraitFit();
+    if (window.EmbyPortraitFit) { window.EmbyPortraitFit.attach(document); }
     announcePlayer();
     const heartbeat = setInterval(() => {
         announcePlayer();

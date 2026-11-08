@@ -8,6 +8,7 @@ Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的�
 - 视频详情页原生按钮区提供“加入更多画面”
 - Emby 正在播放时，右下角提供“加入多画面”
 - 最多四路视频，每路声音、播放/暂停、音量和片段循环独立
+- 竖置屏幕或竖向画面格可选择“竖屏填充”，将横屏视频等比例放大铺满；可选左侧、居中、右侧或拖动调整显示范围，各画面独立控制
 - 使用 Emby `ThumbnailSet` 的进度缩略图预览
 - 可配置每路片段 HLS 内存缓存容量上限，关闭画面立即释放
 - 选择循环片段后完整预取对应 HLS 分片，完成后停止服务器转码并从内存循环
@@ -43,7 +44,7 @@ Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的�
 
 ### 下载版
 
-1. 下载 [`dist/EmbyMultiWindowChrome-0.7.28.zip`](dist/EmbyMultiWindowChrome-0.7.28.zip)。
+1. 下载 [`dist/EmbyMultiWindowChrome-0.7.29.zip`](dist/EmbyMultiWindowChrome-0.7.29.zip)。
 2. 解压到一个固定目录。
 3. 打开 `chrome://extensions/`。
 4. 开启“开发者模式”。
@@ -102,6 +103,10 @@ HTTP 缓存头控制，扩展无法像 HLS/MSE 一样可靠接管或强制释放
 
 ## 油猴脚本（实验版）
 
+0.7.29 增加竖屏填充与裁切位置选择。默认保持完整画面；竖向显示区域中的横屏视频可
+点击“竖屏填充”启用等比例铺满，再选择左、中、右、滑杆或拖动调整显示范围。该操作
+仅改变本地显示，不改变 Emby 文件、播放时间轴或片段缓存；退出竖向区域时恢复原比例。
+
 0.7.28 精简播放器：保留每路影片标题，去掉窗口外侧留白和圆角边框，显示视频与按需出现的
 播放控件；新建窗口改为 `＋` 图标。右上角 `⛶`、双击视频或按 `F` 可切换整个
 多画面窗口的全屏，`Esc` 退出。全屏时浏览器导航界面隐藏；普通浮窗的原生
@@ -117,6 +122,18 @@ Greasy Fork 发布版：[安装页面](https://greasyfork.org/zh-CN/scripts/5985
 加载，符合 Greasy Fork 对外部库的要求。默认匹配 Emby 标准 `/web/` 路径；
 使用自定义路径时，请在油猴的用户设置中增加该 Emby 网址的匹配规则。
 Github 单文件版通过脚本管理器检查 GitHub 上的更新，Greasy Fork 版通过站点更新。
+
+### 同步已有篡改猴脚本
+
+GitHub 更新入口：[EmbyMultiWindow.user.js](https://raw.githubusercontent.com/HaloWww/EmbyMultiWindowChrome/main/dist/EmbyMultiWindow.user.js)。
+打开后在篡改猴中选择更新已有的“Emby Multi Window”。脚本保留原来的 `@name` 和
+`@namespace`，更新后配置仍保存在原 GM 存储中；它的 `@updateURL` 和 `@downloadURL`
+指向 GitHub，后续可由篡改猴检查更新。
+
+如果当前版本来自 Greasy Fork，可将上述 GitHub 单文件版的全部内容替换到原脚本
+编辑器并保存，切换到 GitHub 更新渠道；或继续使用 Greasy Fork，等待作者将本仓库的
+`dist/EmbyMultiWindow.greasyfork.user.js` 发布到同一个脚本页面后检查更新。仅提交
+GitHub 不会自动更新 Greasy Fork 站点。升级完成后重新打开播放器窗口加载新版。
 
 1. 在 Tampermonkey 管理面板选择“添加新脚本”，粘贴该文件的全部内容并保存。
 2. 使用油猴版时停用同名 Chrome 扩展，避免两套入口同时发送视频。

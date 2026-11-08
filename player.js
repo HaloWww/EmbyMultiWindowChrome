@@ -2401,6 +2401,7 @@
     function createTile(slot) {
         var tile = document.createElement('section');
         tile.className = 'tile';
+        tile.setAttribute('data-emby-portrait-viewport', '');
         tile.setAttribute('aria-label', displayName(slot.item));
         var video = document.createElement('video');
         video.controls = false;

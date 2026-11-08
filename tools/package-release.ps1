@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $manifest = Get-Content -LiteralPath (Join-Path $projectRoot 'manifest.json') -Raw | ConvertFrom-Json
 $names = @('manifest.json', 'background.js', 'bridge.js', 'emby-entry.js', 'emby-entry.css',
-    'hls.js', 'hls.worker.js', 'HLS-LICENSE.txt', 'player.js', 'player.html', 'player.css',
+    'hls.js', 'hls.worker.js', 'HLS-LICENSE.txt', 'portraitfit.js', 'player.js', 'player.html', 'player.css',
     'options.js', 'options.html', 'options.css', 'README.md', 'start-diagnostics.cmd',
     'tools', 'tests', 'userscript')
 $sourcePaths = $names | ForEach-Object { Join-Path $projectRoot $_ }

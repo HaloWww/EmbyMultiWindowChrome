@@ -31,6 +31,14 @@ function createContext(href) {
         GM_deleteValue: key => values.delete(key), GM_listValues: () => [...values.keys()],
         GM_addValueChangeListener: (key, callback) => watchers.set(key, [...(watchers.get(key) || []), callback]),
         GM_addStyle() {}, GM_registerMenuCommand() {}, GM_xmlhttpRequest() { throw new Error('Unexpected network'); },
+        portraitStarts: 0, portraitAttaches: 0,
+        runPortraitFit() {
+            sandbox.portraitStarts++;
+            window.EmbyPortraitFit = {attach(doc) {
+                assert.equal(doc, document, 'Portrait controls must attach to the mounted player document');
+                sandbox.portraitAttaches++;
+            }};
+        },
         runPlayer() {}, runOptions() {}, entryStarts: 0, runEntry() { sandbox.entryStarts++; }};
     vm.createContext(sandbox);
     vm.runInContext(runtime, sandbox);
@@ -41,6 +49,9 @@ function createContext(href) {
     const target = entry.sandbox.window.__embyMultiWindowPrepareWindow(false);
     assert.equal(entry.opened.length, 1);
     const player = createContext(entry.opened[0].url);
+    assert.equal(player.sandbox.portraitStarts, 1, 'Player windows initialize portrait fill support');
+    assert.equal(player.sandbox.portraitAttaches, 1, 'Player windows reattach after replacing documentElement');
+    assert.equal(entry.sandbox.portraitStarts, 0, 'Entry pages must not duplicate server-injected player controls');
     assert.equal(await vm.runInContext('chrome.windows.getCurrent()', player.sandbox).then(value => value.id), target);
     const notifications = [];
     player.sandbox.notifications = notifications;

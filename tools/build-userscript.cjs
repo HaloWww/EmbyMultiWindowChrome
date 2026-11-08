@@ -11,7 +11,7 @@ const header = `// ==UserScript==
 // @version      ${version}
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  Emby 四画面播放、片段离线内存循环和独立播放窗口
+// @description  Emby 四画面播放、片段离线内存循环、竖屏填充裁切和独立播放窗口
 // @match        http://*/*
 // @match        https://*/*
 // @run-at       document-start
@@ -57,6 +57,7 @@ const output = releaseHeader + '\n(function () {\n\'use strict\';\n' +
     (greasyFork ? '\nconst Hls = globalThis.Hls || unsafeWindow.Hls;\n' :
         '\nconst Hls = (function () { const module = {exports:{}}; const exports = module.exports;\n' +
         read('hls.js') + '\nreturn module.exports; })();\n') +
+    'function runPortraitFit() {\n' + read('portraitfit.js') + '\n}\n' +
     'function runPlayer() {\n' + read('player.js').replace(/window\.Hls/g, 'Hls').replace('window.fetch.bind(window)', 'fetch') + '\n}\n' +
     'function runOptions() {\n' + read('options.js') + '\n}\n' +
     'function runEntry() {\n' + read('emby-entry.js') + '\n}\n' +
