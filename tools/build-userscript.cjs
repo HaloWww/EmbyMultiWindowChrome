@@ -11,7 +11,7 @@ const header = `// ==UserScript==
 // @version      ${version}
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  Emby 四画面播放、片段离线内存循环、滚轮缩放与中键二维平移和独立播放窗口
+// @description  Emby 四画面播放、网格与上下排列、片段离线内存循环、滚轮缩放与中键二维平移
 // @match        http://*/*
 // @match        https://*/*
 // @run-at       document-start
@@ -48,6 +48,7 @@ const releaseHeader = greasyFork ? header
     .replace(/^\/\/ @(?:updateURL|downloadURL).*\n/gm, '')
     .replace('// ==/UserScript==', '// @require      ' + hlsCdn + '\n// @resource     embyHlsWorker ' + workerCdn + '\n// ==/UserScript==') : header;
 const output = releaseHeader + '\n(function () {\n\'use strict\';\n' +
+    'const VERSION = ' + JSON.stringify(version) + ';\n' +
     '/* Bundled HLS.js license:\n' + read('HLS-LICENSE.txt').replace(/\*\//g, '* /') + '\n*/\n' +
     'const window = unsafeWindow;\nconst document = window.document;\nconst location = window.location;\n' +
     'const fetch = gmFetch;\n' +

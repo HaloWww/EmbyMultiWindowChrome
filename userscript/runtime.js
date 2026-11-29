@@ -1,5 +1,4 @@
 // Bundled by tools/build-userscript.cjs inside a private userscript scope.
-const VERSION = '0.7.28';
 const namespace = 'embyMultiWindow.userscript.';
 const listeners = [];
 const runtimeListeners = [];

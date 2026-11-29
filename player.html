@@ -10,6 +10,13 @@
     <main id="stage" aria-live="polite">
         <div id="grid"></div>
         <div id="windowTools">
+            <label class="layout-control" id="layoutControl" hidden>
+                <span>布局</span>
+                <select id="layoutMode" aria-label="画面布局" title="画面布局">
+                    <option value="grid">网格</option>
+                    <option value="column">单列竖排</option>
+                </select>
+            </label>
             <button id="newWindow" type="button" title="新建一个独立的多画面窗口" aria-label="新建窗口">
                 <span aria-hidden="true">＋</span>
             </button>

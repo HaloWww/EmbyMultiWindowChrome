@@ -80,6 +80,39 @@ body {
 
 #windowTools button[hidden] { display: none; }
 
+#windowTools .layout-control {
+    display: inline-flex;
+    height: 30px;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px;
+    border: 1px solid rgba(255, 255, 255, .2);
+    border-radius: 999px;
+    background: rgba(12, 12, 12, .88);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, .28);
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+#windowTools .layout-control[hidden] { display: none; }
+
+#layoutMode {
+    min-width: 0;
+    height: 28px;
+    padding: 0 2px;
+    border: 0;
+    border-radius: 4px;
+    color: #fff;
+    background: #151515;
+    font: inherit;
+    cursor: pointer;
+}
+
+#layoutMode:focus-visible {
+    outline: 2px solid #75cc6f;
+    outline-offset: 1px;
+}
+
 #stage:fullscreen { background: #000; }
 
 #empty {
@@ -170,6 +203,14 @@ body {
 
 .tile.drop-after {
     box-shadow: inset -3px 0 #52b54b;
+}
+
+#grid[data-layout="column"] .tile.drop-before {
+    box-shadow: inset 0 3px #52b54b;
+}
+
+#grid[data-layout="column"] .tile.drop-after {
+    box-shadow: inset 0 -3px #52b54b;
 }
 
 .close {
@@ -430,6 +471,11 @@ body {
     pointer-events: none;
 }
 
+.controls-hidden #windowTools:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+}
+
 #toast {
     position: fixed;
     right: 18px;
@@ -457,6 +503,14 @@ body {
 @media (max-width: 620px) {
     #windowTools {
         top: 41px;
+    }
+
+    #stage.has-layout-control #windowTools {
+        top: 7px;
+    }
+
+    #stage.has-layout-control #grid {
+        padding-top: 44px;
     }
 }
 

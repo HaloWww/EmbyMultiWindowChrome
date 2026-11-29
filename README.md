@@ -8,6 +8,7 @@ Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的�
 - 视频详情页原生按钮区提供“加入更多画面”
 - Emby 正在播放时，右下角提供“加入多画面”
 - 最多四路视频，每路声音、播放/暂停、音量和片段循环独立
+- 2–4路画面支持网格和单列竖排布局，播放中可即时切换并记住选择
 - 所有屏幕和视频比例均可选择原比例或铺满，支持1–5倍缩放、滚轮缩放、中键二维拖动与面板位置调整，各画面独立控制
 - 使用 Emby `ThumbnailSet` 的进度缩略图预览
 - 可配置每路片段 HLS 内存缓存容量上限，关闭画面立即释放
@@ -38,13 +39,13 @@ Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的�
 - 在 Emby 中按住 Shift 点击“加入更多画面”可直接把视频放入新窗口
 - 拖动画面左上角的排序手柄即可调整窗口内顺序
 - 原始文件发生媒体错误或只有声音而无视频帧时，仍可自动回退 H.264 HLS 在线播放
-- 右上角仅保留带文字的“新建窗口”按钮
+- 右上角提供新建窗口、布局切换和全屏操作
 
 ## 安装
 
 ### 下载版
 
-1. 下载 [`dist/EmbyMultiWindowChrome-0.7.31.zip`](dist/EmbyMultiWindowChrome-0.7.31.zip)。
+1. 下载 [`dist/EmbyMultiWindowChrome-0.7.32.zip`](dist/EmbyMultiWindowChrome-0.7.32.zip)。
 2. 解压到一个固定目录。
 3. 打开 `chrome://extensions/`。
 4. 开启“开发者模式”。
@@ -103,6 +104,10 @@ LRU 淘汰。选择
 HTTP 缓存头控制，扩展无法像 HLS/MSE 一样可靠接管或强制释放。
 
 ## 油猴脚本（实验版）
+
+0.7.32 增加上下排列布局。有2–4路视频时，右上角“布局”可选择“网格”（默认）或“单列竖排”；
+竖排时视频按当前顺序从上到下排列，单路视频仍独占画面。播放中切换立即生效，
+选择应用于当前播放窗口，并保存为之后新建或重开窗口的默认布局。
 
 0.7.31 增加视频画面上的滚轮缩放和按住鼠标中键二维平移，无需先打开调整面板。
 每路画面独立控制，原有片段循环、播放和音量操作继续保留。
@@ -185,6 +190,7 @@ Greasy Fork 版：`node tools/build-userscript.cjs --greasyfork`。
 `EMBY_TEST_FFMPEG` 指定 FFmpeg，`EMBY_TEST_FIXTURE` 复用测试媒体。
 入口回归：`node tests/entry-startup.cjs`（需要 Playwright）；可用
 `EMBY_TEST_LIVE_URL` 指定实际服务器页面，仅检查启动，不读取登录凭据。
+布局回归：`node tests/layout.cjs`（需要 Playwright），覆盖扩展播放器与已构建的油猴脚本。
 
 ## 本机诊断日志
 

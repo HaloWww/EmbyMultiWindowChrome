@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const {webcrypto} = require('node:crypto');
 const runtime = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'runtime.js'), 'utf8');
+const version = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8')).version;
 const values = new Map(), watchers = new Map();
 function createContext(href) {
     const opened = [], messages = [], pageListeners = new Map();
@@ -15,7 +16,7 @@ function createContext(href) {
         open(url) { const popup = {url, closed: false, focus() {}}; opened.push(popup); return popup; }, focus() {}};
     const location = new URL(href);
     location.reload = () => {};
-    const sandbox = {window, document, location, URL, Map, Set, Date, JSON, Object, Promise,
+    const sandbox = {window, document, location, URL, Map, Set, Date, JSON, Object, Promise, VERSION: version,
         Headers, Response, ArrayBuffer, AbortController, DOMException, performance, Blob,
         // HTTP LAN pages expose getRandomValues but have no native randomUUID at document-start.
         crypto: {getRandomValues: webcrypto.getRandomValues.bind(webcrypto)}, WORKER_SOURCE: '', PLAYER_HTML: '', PLAYER_CSS: '', OPTIONS_HTML: '',
@@ -49,6 +50,7 @@ function createContext(href) {
     const target = entry.sandbox.window.__embyMultiWindowPrepareWindow(false);
     assert.equal(entry.opened.length, 1);
     const player = createContext(entry.opened[0].url);
+    assert.equal(vm.runInContext('chrome.runtime.getManifest().version', player.sandbox), version);
     assert.equal(player.sandbox.portraitStarts, 1, 'Player windows initialize portrait fill support');
     assert.equal(player.sandbox.portraitAttaches, 1, 'Player windows reattach after replacing documentElement');
     assert.equal(entry.sandbox.portraitStarts, 0, 'Entry pages must not duplicate server-injected player controls');

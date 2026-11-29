@@ -27,6 +27,8 @@
     var toast = document.getElementById('toast');
     var newWindowButton = document.getElementById('newWindow');
     var fullscreenButton = document.getElementById('fullscreen');
+    var layoutControl = document.getElementById('layoutControl');
+    var layoutMode = document.getElementById('layoutMode');
     var slots = new Map();
     var playerWindowIdPromise = chrome.windows.getCurrent().then(function (windowInfo) {
         return windowInfo.id;
@@ -308,6 +310,7 @@
     var settings = {
         previewWidth: 280,
         controlsIdleMs: DEFAULT_CONTROLS_IDLE_MS,
+        playerLayout: 'grid',
         mediaCacheMode: 'memory',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB
     };
@@ -918,7 +921,11 @@
     function updateGrid() {
         var count = slots.size;
         empty.hidden = count > 0;
-        var columns = count <= 1 ? 1 : 2;
+        layoutControl.hidden = count < 2;
+        layoutMode.value = settings.playerLayout;
+        stage.classList.toggle('has-layout-control', count >= 2);
+        grid.setAttribute('data-layout', settings.playerLayout);
+        var columns = settings.playerLayout === 'column' || count <= 1 ? 1 : 2;
         var rows = Math.max(1, Math.ceil(count / columns));
         grid.style.gridTemplateColumns = 'repeat(' + columns + ', minmax(0, 1fr))';
         grid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
@@ -3217,6 +3224,17 @@
     ['pointermove', 'pointerdown', 'keydown'].forEach(function (name) {
         stage.addEventListener(name, revealControls);
     });
+    layoutMode.addEventListener('change', function () {
+        settings.playerLayout = layoutMode.value === 'column' ? 'column' : 'grid';
+        updateGrid();
+        revealControls();
+        // Save a default for future windows. Other open player windows keep
+        // their own layout, for example on landscape and portrait monitors.
+        chrome.storage.sync.set({ playerLayout: settings.playerLayout }).catch(function (error) {
+            console.warn('[Emby Multi Window] 无法保存画面布局', error);
+            showToast('布局已切换，但无法保存设置', 4800);
+        });
+    });
     function toggleFullscreen() {
         try {
             var action = document.fullscreenElement ? document.exitFullscreen() :
@@ -3295,6 +3313,7 @@
     settingsReadyPromise = chrome.storage.sync.get({
         previewWidth: 280,
         controlsIdleSeconds: DEFAULT_CONTROLS_IDLE_MS / 1000,
+        playerLayout: 'grid',
         mediaCacheMode: 'memory',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB,
         mediaCacheLimitVersion: 0
@@ -3322,6 +3341,8 @@
         settings.controlsIdleMs = clampControlsIdleMs(
             stored.controlsIdleSeconds
         );
+        settings.playerLayout = stored.playerLayout === 'column' ? 'column' : 'grid';
+        updateGrid();
         settings.mediaCacheMode = stored.mediaCacheMode === 'off' ?
             'off' : 'memory';
         settings.mediaCacheLimitMb = clampMediaCacheLimit(migratedLimit);
