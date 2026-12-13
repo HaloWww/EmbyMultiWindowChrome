@@ -1,0 +1,63 @@
+.emby-mw-server-detail-button,
+#emby-mw-server-launcher {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .45em;
+    min-height: 44px;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.emby-mw-server-detail-button::before,
+#emby-mw-server-launcher::before {
+    content: "";
+    width: 1em;
+    height: 1em;
+    background: linear-gradient(currentColor 0 0) 0 0 / 44% 44% space;
+    color: #52b54b;
+}
+
+#emby-mw-server-launcher,
+#emby-mw-server-toast {
+    position: fixed;
+    right: max(22px, env(safe-area-inset-right));
+    bottom: max(22px, env(safe-area-inset-bottom), var(--mw-controls, 0px));
+    z-index: 2147483646;
+    padding: 0 16px;
+    border: 1px solid rgba(255, 255, 255, .22);
+    border-radius: 999px;
+    background: rgba(18, 18, 18, .92);
+    color: white;
+    box-shadow: 0 5px 20px rgba(0, 0, 0, .35);
+    font: 600 14px/1.4 system-ui, sans-serif;
+    cursor: pointer;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+    #emby-mw-server-launcher {
+        right: calc(12px + env(safe-area-inset-right));
+        bottom: max(12px + env(safe-area-inset-bottom), var(--mw-controls, 0px));
+    }
+}
+
+.emby-mw-server-detail-button:disabled,
+#emby-mw-server-launcher:disabled {
+    opacity: .62;
+    cursor: wait;
+}
+
+#emby-mw-server-launcher:focus-visible {
+    outline: 2px solid white;
+    outline-offset: 3px;
+}
+
+#emby-mw-server-toast {
+    z-index: 2147483647;
+    max-width: min(380px, calc(100vw - 68px));
+    padding: 11px 14px;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+}

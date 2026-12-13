@@ -276,8 +276,14 @@ if (mode === 'player') { whenDocumentReady(() => {
 
 function activateEntry() {
     if (mode === 'player' || mode === 'options' || !siteAllowed(location.href) || entryActivated) { return; }
+    // A direct link explicitly selects the server player. A second installed
+    // userscript must not process the first script's ADD_VIDEO messages again.
+    if (/\/MultiWindow\/index\.html$/i.test(location.pathname) ||
+        typeof window.__embyMultiWindowPrepareWindow === 'function') { return; }
     entryActivated = true;
     window.__embyMultiWindowPrepareWindow = newWindow => prepareWindow(newWindow);
+    // The server entry checks the hook at startup and listens for late activation.
+    window.dispatchEvent(new window.Event('emby-multiwindow-userscript-ready'));
     window.addEventListener('message', event => {
         const data = event.data;
         if (event.source !== window || event.origin !== location.origin || !data ||

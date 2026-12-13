@@ -1,7 +1,7 @@
 #emby-multiwindow-toast {
     position: fixed;
-    right: 22px;
-    bottom: 22px;
+    right: max(22px, env(safe-area-inset-right));
+    bottom: max(22px, env(safe-area-inset-bottom));
     z-index: 2147483647;
     max-width: min(380px, calc(100vw - 44px));
     padding: 11px 14px;
@@ -35,7 +35,7 @@
 
 #emby-multiwindow-launcher {
     position: fixed;
-    right: 22px;
+    right: max(22px, env(safe-area-inset-right));
     bottom: max(22px, env(safe-area-inset-bottom));
     z-index: 2147483646;
     display: inline-flex;

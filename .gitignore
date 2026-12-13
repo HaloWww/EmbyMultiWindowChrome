@@ -1,1 +1,3 @@
 logs/
+/server/bin/
+/server/obj/

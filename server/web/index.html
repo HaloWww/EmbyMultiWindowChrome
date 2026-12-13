@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101218">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src 'self' blob:; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>多画面 · Emby</title>
+  <link rel="stylesheet" href="player.css">
+  <link rel="stylesheet" href="app.css">
+  <script defer src="hls.js"></script>
+  <script defer src="playback.js"></script>
+  <script defer src="app.js"></script>
+  <script defer src="player.js"></script>
+</head>
+<body data-multi-window="web">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="mark" viewBox="0 0 36 36">
+      <g fill="currentColor" stroke="none">
+        <rect x="1" y="2" width="15" height="14" rx="4"/><rect x="19" y="2" width="15" height="14" rx="4"/>
+        <rect x="1" y="19" width="15" height="14" rx="4"/><path d="M21 21.6a2.1 2.1 0 0 1 3.1-1.9l9.3 5.1a2 2 0 0 1 0 3.6l-9.3 5.1A2.1 2.1 0 0 1 21 31.6Z"/>
+      </g>
+    </symbol>
+    <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h8m5 0h5M3 17h3m5 0h10"/><circle cx="13.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></symbol>
+    <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="closeIcon" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="playIcon" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 5a2 2 0 0 1 3-1.7l12 7a2 2 0 0 1 0 3.4L9 20.7A2 2 0 0 1 6 19Z"/></symbol>
+  </svg>
+  <main id="stage">
+    <div id="grid"></div>
+    <div id="windowTools">
+      <button id="newWindow" type="button" title="选择影片" aria-label="选择影片">＋</button>
+      <button id="fullscreen" type="button" title="全屏" aria-label="全屏" aria-pressed="false">⛶</button>
+    </div>
+    <button id="empty" type="button" tabindex="-1"><svg><use href="#mark"/></svg>选择影片</button>
+    <section id="welcome" class="screen" hidden>
+      <div class="scene">
+        <div class="brand"><svg><use href="#mark"/></svg>Emby <span>多画面</span></div>
+      </div>
+      <div class="signin">
+        <form id="login">
+          <h1>登录 Emby</h1>
+          <p id="serverName" role="status">正在连接服务器…</p>
+          <label>用户名<input required id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Emby 用户名"></label>
+          <label>密码<input id="password" name="password" type="password" autocomplete="current-password" placeholder="无密码可留空"></label>
+          <label class="remember"><input id="remember" type="checkbox">在此设备保持登录</label>
+          <button class="primary" id="submitLogin" disabled>登录</button>
+          <p id="loginError" class="error" role="alert"></p>
+          <button type="button" id="retry" hidden>重新连接</button>
+        </form>
+      </div>
+    </section>
+    <section id="connecting" class="screen" role="status">正在连接 Emby…</section>
+    <section id="picker" class="screen" hidden>
+      <header>
+        <div class="brand"><svg><use href="#mark"/></svg>多画面</div>
+        <label class="searchBox"><svg><use href="#searchIcon"/></svg>
+          <input id="search" type="search" placeholder="搜索影片" aria-label="搜索影片" autocomplete="off" enterkeyhint="search">
+        </label>
+        <button class="icon" type="button" id="preferences" aria-label="播放设置"><svg><use href="#tune"/></svg></button>
+        <button class="icon" type="button" id="cancel" aria-label="返回播放" hidden><svg><use href="#closeIcon"/></svg></button>
+      </header>
+      <div id="catalog">
+        <div class="filters">
+          <nav id="libraries" aria-label="媒体库"></nav>
+          <select id="order" aria-label="排列方式">
+            <option value="latest">最近添加</option><option value="recent">继续观看</option>
+            <option value="favorite">我的收藏</option><option value="name">片名排序</option>
+          </select>
+        </div>
+        <div id="results"></div>
+        <div id="feedback" role="status"></div>
+        <button type="button" id="more" hidden>加载更多</button>
+      </div>
+      <footer>
+        <div id="selection" aria-label="已选影片"></div>
+        <span id="count" aria-live="polite"></span>
+        <button id="watch" class="primary" type="button" disabled>
+          <svg><use href="#playIcon"/></svg><span>开始播放</span>
+        </button>
+      </footer>
+    </section>
+    <div class="shade" id="options" hidden>
+      <section role="dialog" aria-modal="true" aria-labelledby="settingsTitle" class="panel">
+        <header><h2 id="settingsTitle">播放设置</h2><button class="icon" type="button" id="done" aria-label="关闭设置"><svg><use href="#closeIcon"/></svg></button></header>
+        <label>控件隐藏延迟<select id="controlsIdleSeconds">
+          <option value="1">1 秒</option><option value="2.5">2.5 秒</option><option value="5">5 秒</option><option value="10">10 秒</option><option value="30">30 秒</option>
+        </select></label>
+        <label>进度预览宽度<select id="previewWidth">
+          <option value="180">180 px</option><option value="240">240 px</option><option value="320">320 px</option><option value="480">480 px</option>
+        </select></label>
+        <label>每路片段缓存<select id="cache">
+          <option value="0">关闭</option><option value="64">64 MB</option><option value="128">128 MB</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option><option value="4096">4 GB</option>
+        </select></label>
+        <p id="cacheNote">开启后使用设备内存缓存循环片段。手机建议从 64 MB 开始。</p>
+        <a target="_blank" rel="noopener noreferrer" href="index.html">打开另一组画面 ↗</a>
+        <div class="account"><span id="accountName"></span><button type="button" id="logout">退出登录</button></div>
+      </section>
+    </div>
+    <div id="toast" role="status"></div>
+  </main>
+</body>
+</html>

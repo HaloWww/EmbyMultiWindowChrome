@@ -1,6 +1,11 @@
-(function () {
+(function (web, chrome) {
     'use strict';
 
+    // Keep the extension API local. Chrome on mobile may expose window.chrome
+    // without any extension APIs, and the userscript supplies its own shim.
+    if (web) {
+        chrome = window.EmbyMultiWindowPlatform;
+    }
     var MAX_SLOTS = 4;
     var PROGRESS_INTERVAL_MS = 10000;
     var DEFAULT_CONTROLS_IDLE_MS = 2500;
@@ -17,8 +22,8 @@
     var DIAGNOSTIC_RETRY_MS = 5000;
     var DIAGNOSTIC_MAX_QUEUE = 1000;
     var PENDING_PREFIX = 'embyMultiWindow.pending.';
-    var DEFAULT_MEDIA_CACHE_LIMIT_MB = 4096;
-    var MIN_MEDIA_CACHE_LIMIT_MB = 256;
+    var DEFAULT_MEDIA_CACHE_LIMIT_MB = web ? 128 : 4096;
+    var MIN_MEDIA_CACHE_LIMIT_MB = web ? 32 : 256;
     var MAX_MEDIA_CACHE_LIMIT_MB = 16384;
     var MEDIA_CACHE_LIMIT_VERSION = 2;
     var stage = document.getElementById('stage');
@@ -30,7 +35,7 @@
     var layoutControl = document.getElementById('layoutControl');
     var layoutMode = document.getElementById('layoutMode');
     var slots = new Map();
-    var playerWindowIdPromise = chrome.windows.getCurrent().then(function (windowInfo) {
+    var playerWindowIdPromise = !web && chrome.windows.getCurrent().then(function (windowInfo) {
         return windowInfo.id;
     });
     var dragState = null;
@@ -178,6 +183,8 @@
     }
 
     function diagnosticLog(eventName, data, level) {
+        // The desktop diagnostic collector belongs to the extension only.
+        if (web) { return; }
         diagnosticQueue.push({
             timestamp: new Date().toISOString(),
             sessionId: diagnosticSessionId,
@@ -196,6 +203,7 @@
     }
 
     function diagnosticHlsEvent(slot, eventName, data, level) {
+        if (web) { return; }
         var stats = data && data.stats;
         diagnosticLog(eventName, {
             fragment: diagnosticFragment(data && data.frag),
@@ -297,7 +305,7 @@
         }
     }
     diagnosticLog('player-start', {
-        extensionVersion: chrome.runtime.getManifest ?
+        extensionVersion: !web && chrome.runtime.getManifest ?
             chrome.runtime.getManifest().version : '',
         hlsVersion: window.Hls && Hls.version || '',
         userAgent: navigator.userAgent
@@ -772,7 +780,7 @@
         });
     }
 
-    if (new URLSearchParams(location.search).has('cacheTest')) {
+    if (new URLSearchParams(location.search).has('cacheTest') && !web) {
         window.__embyMultiWindowCacheTest = {
             createLoaderClass: createMemoryLoaderClass,
             release: releaseMediaCache,
@@ -921,15 +929,48 @@
     function updateGrid() {
         var count = slots.size;
         empty.hidden = count > 0;
-        layoutControl.hidden = count < 2;
-        layoutMode.value = settings.playerLayout;
-        stage.classList.toggle('has-layout-control', count >= 2);
-        grid.setAttribute('data-layout', settings.playerLayout);
+        if (layoutControl && layoutMode) {
+            layoutControl.hidden = count < 2;
+            layoutMode.value = settings.playerLayout;
+            stage.classList.toggle('has-layout-control', count >= 2);
+            grid.setAttribute('data-layout', settings.playerLayout);
+        }
         var columns = settings.playerLayout === 'column' || count <= 1 ? 1 : 2;
+        if (web && count > 1 && window.innerHeight > window.innerWidth) {
+            // A tall phone can fit four landscape videos in a single column.
+            // Compare the visible area after object-fit:contain, keeping enough
+            // space for the per-tile controls on short screens.
+            var width = grid.clientWidth || window.innerWidth;
+            var height = grid.clientHeight || window.innerHeight;
+            function visibleArea(cols) {
+                var cellWidth = width / cols;
+                var cellHeight = height / Math.ceil(count / cols);
+                var total = 0;
+                slots.forEach(function (slot) {
+                    var ratio = slot.video.videoWidth / slot.video.videoHeight ||
+                        slot.item.Width / slot.item.Height || 16 / 9;
+                    total += Math.min(cellWidth, cellHeight * ratio) * Math.min(cellHeight, cellWidth / ratio);
+                });
+                return total;
+            }
+            if (height / count >= 157 && visibleArea(1) >= visibleArea(2)) { columns = 1; }
+        }
+        if (web) { grid.dataset.columns = String(columns); }
         var rows = Math.max(1, Math.ceil(count / columns));
         grid.style.gridTemplateColumns = 'repeat(' + columns + ', minmax(0, 1fr))';
         grid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
-        document.title = '\u200b';
+        if (!web) { document.title = '\u200b'; }
+    }
+
+    function notifyPlayerChange() {
+        if (web) {
+            revealControls();
+            window.dispatchEvent(new Event('multiwindowchange'));
+        }
+    }
+
+    function canCache() {
+        return !!(window.Hls && Hls.isSupported());
     }
 
     function clearDragState() {
@@ -939,12 +980,59 @@
         dragState = null;
     }
 
+    function moveTile(tile, before) {
+        // Preserve a playing video when the browser implements atomic DOM moves.
+        if (web && grid.moveBefore) {
+            grid.moveBefore(tile, before);
+        } else {
+            grid.insertBefore(tile, before);
+        }
+        notifyPlayerChange();
+    }
+
+    function markDropTarget(target) {
+        grid.querySelectorAll('.drop-before,.drop-after').forEach(function (element) {
+            element.classList.remove('drop-before', 'drop-after');
+        });
+        dragState.target = target === dragState.tile ? null : target;
+        if (dragState.target) {
+            var tiles = Array.from(grid.querySelectorAll('.tile'));
+            // Dragging the first of two videos over the second should swap them.
+            dragState.after = tiles.indexOf(dragState.tile) < tiles.indexOf(target);
+            target.classList.add(dragState.after ? 'drop-after' : 'drop-before');
+        }
+    }
+
+    function bindTouchSort(handle, tile) {
+        // Safari does not always dispatch dragover on another <video>. Capture
+        // pointer events on the handle and hit-test the tile underneath.
+        handle.style.touchAction = 'none';
+        handle.addEventListener('pointerdown', function (event) {
+            if (!event.isPrimary || event.button !== 0 || dragState || slots.size < 2) { return; }
+            handle.setPointerCapture(event.pointerId);
+            dragState = {tile: tile, pointerId: event.pointerId};
+            tile.classList.add('dragging');
+        });
+        handle.addEventListener('pointermove', function (event) {
+            if (!dragState || event.pointerId !== dragState.pointerId) { return; }
+            var element = document.elementFromPoint(event.clientX, event.clientY);
+            var target = element && element.closest('#grid > .tile');
+            if (target !== dragState.target) { markDropTarget(target); }
+        });
+        handle.addEventListener('pointerup', function (event) {
+            if (dragState && event.pointerId === dragState.pointerId) { commitDragState(); }
+        });
+        handle.addEventListener('lostpointercapture', function (event) {
+            if (dragState && event.pointerId === dragState.pointerId) { clearDragState(); }
+        });
+    }
+
     function commitDragState() {
         if (!dragState || !dragState.target || dragState.tile === dragState.target) {
             clearDragState();
             return false;
         }
-        grid.insertBefore(
+        moveTile(
             dragState.tile,
             dragState.after ? dragState.target.nextSibling : dragState.target
         );
@@ -960,12 +1048,22 @@
         if (index < 0 || nextIndex < 0 || nextIndex >= tiles.length) {
             return;
         }
-        if (direction < 0) {
-            grid.insertBefore(tile, tiles[nextIndex]);
-        } else {
-            grid.insertBefore(tile, tiles[nextIndex].nextSibling);
-        }
+        moveTile(tile, direction < 0 ? tiles[nextIndex] : tiles[nextIndex].nextSibling);
         showToast('已调整画面顺序');
+    }
+
+    function destroyHls(slot) {
+        if (slot.cancelHlsAttach) {
+            slot.cancelHlsAttach();
+            slot.cancelHlsAttach = null;
+        }
+        if (slot.hls) {
+            try {
+                slot.hls.destroy();
+            } catch (error) {}
+            slot.hls = null;
+            slot.hlsMemoryLoaderEnabled = false;
+        }
     }
 
     function destroyMedia(slot) {
@@ -977,13 +1075,7 @@
         cancelSegmentBoundaryMonitor(slot);
         cancelLoopSeek(slot);
         cancelClipCache(slot, false);
-        if (slot.hls) {
-            try {
-                slot.hls.destroy();
-            } catch (error) {}
-            slot.hls = null;
-            slot.hlsMemoryLoaderEnabled = false;
-        }
+        destroyHls(slot);
         releaseMediaCache(slot);
         try {
             slot.video.pause();
@@ -1005,7 +1097,8 @@
     function shouldUseHlsJs(slot, stream) {
         return isHlsStream(stream) &&
             (slot.mediaCacheEnabled ||
-                !slot.video.canPlayType('application/vnd.apple.mpegurl'));
+                !(slot.video.canPlayType('application/vnd.apple.mpegurl') ||
+                    (web && slot.video.canPlayType('application/x-mpegURL'))));
     }
 
     function detachStream(slot, releaseCache, preserveClipCache) {
@@ -1016,13 +1109,7 @@
         clearTimeout(slot.waitingTimer);
         clearTimeout(slot.statusHideTimer);
         cancelLoopSeek(slot);
-        if (slot.hls) {
-            try {
-                slot.hls.destroy();
-            } catch (error) {}
-            slot.hls = null;
-            slot.hlsMemoryLoaderEnabled = false;
-        }
+        destroyHls(slot);
         if (releaseCache) {
             releaseMediaCache(slot);
         }
@@ -1070,7 +1157,7 @@
             targetStream,
             resumeMs / 1000
         ).then(function () {
-            if (wasPaused) {
+            if (wasPaused && !web) {
                 slot.video.pause();
             }
             slot.switchingStream = false;
@@ -1081,8 +1168,8 @@
             return true;
         }).catch(function (error) {
             slot.switchingStream = false;
-            slot.status.hidden = false;
-            slot.status.textContent = error.message || '切换播放方式失败';
+            setPlaybackStatus(slot, isHlsStream(targetStream) ? 'hls-fatal' : 'media-error',
+                (error.message || '切换播放方式失败') + (web ? '，轻触重试' : ''));
             throw error;
         });
     }
@@ -1098,7 +1185,7 @@
         return switchSlotStream(
             slot,
             fallbackStream,
-            '原始视频无法正常解码，正在切换兼容缓存播放…',
+            '原始视频无法正常解码，正在切换兼容播放…',
             true
         );
     }
@@ -1123,7 +1210,8 @@
             var advanced = (slot.video.currentTime || 0) - startTime > 1;
             var currentFrames = slot.video.getVideoPlaybackQuality ?
                 slot.video.getVideoPlaybackQuality().totalVideoFrames || 0 : 0;
-            var hasVideoFrame = renderedFrame || currentFrames > startFrames;
+            var hasVideoFrame = renderedFrame || currentFrames > startFrames ||
+                (web && !slot.video.requestVideoFrameCallback && !slot.video.getVideoPlaybackQuality);
             if (advanced && (slot.video.videoWidth === 0 || !hasVideoFrame)) {
                 switchToFallback(slot, 'audio advanced without decoded video frames')
                     .catch(function () {});
@@ -1131,16 +1219,20 @@
         }, 3500);
     }
 
-    function removeSlot(id) {
+    function removeSlot(id, keepalive) {
         var slot = slots.get(id);
         if (!slot) {
             return;
         }
-        reportStopped(slot);
+        if (dragState && (dragState.tile === slot.tile || dragState.target === slot.tile)) {
+            clearDragState();
+        }
+        reportStopped(slot, keepalive);
         slots.delete(id);
         destroyMedia(slot);
         slot.tile.remove();
         updateGrid();
+        notifyPlayerChange();
     }
 
     function populateSegments(slot) {
@@ -1216,7 +1308,7 @@
         var abandonedStream = slot.clipCacheStream;
         slot.clipCacheStream = null;
         if (abandonedStream && !streamMatches(slot.stream, abandonedStream)) {
-            stopActiveEncoding(slot, abandonedStream).catch(function () {});
+            stopActiveEncoding(slot, abandonedStream, web && slot.stopped).catch(function () {});
         }
         slot.clipCacheLoading = false;
         slot.clipCacheReady = false;
@@ -1379,6 +1471,9 @@
         cancelClipCache(slot, false);
         releaseMediaCache(slot);
         setSegmentCacheLabel(slot, '在线', '已切换到在线播放');
+        if (web && Number.isFinite(positionMs) && streamMatches(slot.stream, target)) {
+            seekExact(slot.video, positionMs);
+        }
         return switchSlotStream(slot, target, reason, false, resumeMs);
     }
 
@@ -1583,6 +1678,7 @@
             {
                 method: 'GET',
                 cache: 'no-store',
+                mode: web ? 'same-origin' : 'cors',
                 credentials: 'omit',
                 signal: signal
             }
@@ -1686,6 +1782,9 @@
         cacheStream = cacheStream || slot.clipCacheStream || slot.cacheStream;
         var parsed = new URL(fragmentUrl, cacheStream.url);
         var source = new URL(cacheStream.url);
+        if (web && (parsed.origin !== location.origin || source.origin !== location.origin)) {
+            throw new Error('片段资源不在当前 Emby 服务器上，已保留在线播放。');
+        }
         ['api_key', 'DeviceId', 'MediaSourceId', 'PlaySessionId'].forEach(function (name) {
             if (!parsed.searchParams.has(name) && source.searchParams.has(name)) {
                 parsed.searchParams.set(name, source.searchParams.get(name));
@@ -1754,6 +1853,7 @@
                         method: 'GET',
                         headers: headers,
                         cache: 'no-store',
+                        mode: web ? 'same-origin' : 'cors',
                         credentials: 'omit',
                         signal: signal
                     }
@@ -2280,10 +2380,14 @@
                 stopEncodingWarning: stopEncodingWarning,
                 state: diagnosticSlotState(slot)
             });
-            showTransientPlaybackStatus(slot, 'memory-ready', '内存片段已就绪 · ' +
-                formatBytes(slot.clipCacheBytes) +
-                ' · 保护 ' + Math.round(cachedWindow.guardSeconds) + ' 秒' +
-                (stopEncodingWarning ? ' · 转码停止请求失败' : ''), 1800);
+            if (web && slot.video.paused) {
+                setPlaybackStatus(slot, 'tap-to-play', '片段已缓冲，轻触画面播放');
+            } else {
+                showTransientPlaybackStatus(slot, 'memory-ready', '内存片段已就绪 · ' +
+                    formatBytes(slot.clipCacheBytes) +
+                    ' · 保护 ' + Math.round(cachedWindow.guardSeconds) + ' 秒' +
+                    (stopEncodingWarning ? ' · 转码停止请求失败' : ''), 1800);
+            }
             setSegmentCacheLabel(
                 slot,
                 '✓ 内存',
@@ -2329,12 +2433,16 @@
                 '⚠ 在线',
                 cacheStage + '失败：' + (error.message || error)
             );
-            setPlaybackStatus(
-                slot,
-                'cache-failed',
-                '片段缓存失败（' + cacheStage + '）：' +
-                    (error.message || error)
-            );
+            if (web && !slot.video.paused) {
+                showTransientPlaybackStatus(slot, 'cache-failed', '未能缓存，继续在线循环');
+            } else {
+                setPlaybackStatus(
+                    slot,
+                    'cache-failed',
+                    '片段缓存失败（' + cacheStage + '）：' +
+                        (error.message || error)
+                );
+            }
             showToast('片段缓存失败（' + cacheStage + '）：' +
                 (error.message || error), 10000);
         }
@@ -2405,6 +2513,86 @@
         slot.preview.hidden = false;
     }
 
+    function resumeFinishedSlot(slot) {
+        // Seeking after the end clears video.ended, so check membership instead.
+        if (web && slot.stopped && slots.get(slot.id) === slot) {
+            slot.stopped = false;
+            slot.startReported = false;
+            startProgressTimer(slot);
+            startSegmentBoundaryMonitor(slot);
+        }
+    }
+
+    function requestUserPlayback(slot) {
+        resumeFinishedSlot(slot);
+        if (web && !slot.stopped && !slot.switchingStream &&
+            (slot.video.error || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'network-stalled')) {
+            var resumeMs = slot.activeSegment ? slot.activeSegment.startMs : slot.video.currentTime * 1000;
+            cancelLoopSeek(slot);
+            setPlaybackStatus(slot, 'reconnecting', '正在重新连接…');
+            if (isHlsStream(slot.stream)) {
+                // Do not try to resume a failed or expired transcode.
+                restoreOnlinePlayback(slot, '正在重新连接…', resumeMs).catch(function () {
+                    setPlaybackStatus(slot, 'hls-fatal', '重新连接失败，轻触画面重试');
+                });
+                return;
+            }
+            // A native WebKit video may be back in HAVE_NOTHING after a stalled
+            // seek. Restore its position only after the new metadata arrives.
+            attachStream(slot, slot.stream, resumeMs / 1000);
+            return;
+        }
+        if (!web || !slot.stopped) {
+            slot.video.play().catch(function (error) {
+                if (!web || slot.stopped || error.name === 'AbortError') { return; }
+                setPlaybackStatus(slot, 'tap-to-play', error.name === 'NotAllowedError' ?
+                    '轻触画面播放' : '暂时无法播放，轻触画面重试');
+            });
+        }
+    }
+
+    function addWebAudioControls(video, volume, slider) {
+        // iOS can leave volume fixed at 1, while muted is still user-controllable.
+        try {
+            video.volume = 0.5;
+            volume.hidden = video.volume !== 0.5;
+            video.volume = 1;
+        } catch (error) { volume.hidden = true; }
+        var mute = document.createElement('button');
+        mute.type = 'button';
+        mute.className = 'mute';
+        var icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('width', '18');
+        icon.setAttribute('height', '18');
+        icon.setAttribute('fill', 'none');
+        icon.setAttribute('stroke', 'currentColor');
+        icon.setAttribute('stroke-width', '2');
+        icon.setAttribute('stroke-linecap', 'round');
+        icon.setAttribute('stroke-linejoin', 'round');
+        icon.setAttribute('aria-hidden', 'true');
+        var path = document.createElementNS(icon.namespaceURI, 'path');
+        icon.appendChild(path);
+        mute.appendChild(icon);
+        volume.before(mute);
+        function updateAudio() {
+            mute.title = video.muted ? '打开声音' : '静音';
+            mute.setAttribute('aria-label', mute.title);
+            mute.setAttribute('aria-pressed', String(video.muted));
+            path.setAttribute('d', 'M11 4 5 9H2V15H5L11 20Z ' +
+                (video.muted ? 'M16 9l6 6M22 9l-6 6' : 'M15 8q4 4 0 8M18 5q7 7 0 14'));
+            slider.value = String(video.volume);
+        }
+        mute.addEventListener('click', function () {
+            if (video.muted && !volume.hidden && video.volume === 0) { video.volume = 1; }
+            // Keep unmute synchronous with the gesture for Safari.
+            video.muted = !video.muted;
+            updateAudio();
+        });
+        video.addEventListener('volumechange', updateAudio);
+        updateAudio();
+    }
+
     function createTile(slot) {
         var tile = document.createElement('section');
         tile.className = 'tile';
@@ -2413,6 +2601,7 @@
         var video = document.createElement('video');
         video.controls = false;
         video.autoplay = true;
+        if (web) { video.defaultMuted = true; }
         video.muted = true;
         video.playsInline = true;
         video.preload = 'auto';
@@ -2425,7 +2614,7 @@
         dragHandle.className = 'drag-handle';
         dragHandle.title = '拖动调整画面顺序';
         dragHandle.setAttribute('aria-label', '拖动调整画面顺序');
-        dragHandle.draggable = true;
+        dragHandle.draggable = !web;
         dragHandle.textContent = '⠿';
         var close = document.createElement('button');
         close.type = 'button';
@@ -2486,6 +2675,11 @@
         time.className = 'time';
         time.textContent = '0:00';
         transport.append(play, volume, time);
+        if (web) {
+            volumeIcon.remove();
+            addWebAudioControls(video, volume, volumeSlider);
+            bindTouchSort(dragHandle, tile);
+        }
 
         var controls = document.createElement('div');
         controls.className = 'controls';
@@ -2537,19 +2731,7 @@
             }
             event.preventDefault();
             event.dataTransfer.dropEffect = 'move';
-            grid.querySelectorAll('.drop-before,.drop-after').forEach(function (element) {
-                element.classList.remove('drop-before', 'drop-after');
-            });
-            var tiles = Array.from(grid.querySelectorAll('.tile'));
-            var sourceIndex = tiles.indexOf(dragState.tile);
-            var targetIndex = tiles.indexOf(tile);
-            // Dropping an earlier tile onto a later tile must place it after
-            // the target. This also makes the common two-video case swap
-            // reliably instead of reinserting the first tile before the second.
-            var after = sourceIndex < targetIndex;
-            dragState.target = tile;
-            dragState.after = after;
-            tile.classList.add(after ? 'drop-after' : 'drop-before');
+            markDropTarget(tile);
         });
         tile.addEventListener('drop', function (event) {
             if (!dragState || dragState.tile === tile) {
@@ -2559,11 +2741,11 @@
             commitDragState();
         });
         status.addEventListener('click', function () {
-            video.play().catch(function () {});
+            requestUserPlayback(slot);
         });
         play.addEventListener('click', function () {
             if (video.paused) {
-                video.play().catch(function () {});
+                requestUserPlayback(slot);
             } else {
                 video.pause();
             }
@@ -2578,7 +2760,14 @@
                 return segment.id === segmentSelect.value;
             }) || null;
             if (slot.activeSegment) {
-                if (settings.mediaCacheMode === 'off') {
+                resumeFinishedSlot(slot);
+                if (web && (settings.mediaCacheMode === 'off' || !canCache() ||
+                    !isHlsStream(slot.cacheStreamTemplate)) && !slot.clipOfflinePlaylist && !slot.clipCacheLoading) {
+                    // Reuse the active online session, including native Safari HLS.
+                    seekExact(video, slot.activeSegment.startMs);
+                    requestUserPlayback(slot);
+                    setSegmentCacheLabel(slot, '在线', '正在在线循环');
+                } else if (settings.mediaCacheMode === 'off') {
                     restoreOnlinePlayback(slot, '正在恢复在线循环…', slot.activeSegment.startMs)
                         .then(function () { video.play().catch(function () {}); })
                         .catch(function (error) { showToast(error.message, 4800); });
@@ -2586,7 +2775,7 @@
                     slot.forceClipCache = true;
                     cacheActiveSegment(slot);
                 }
-            } else {
+            } else if (!web || slot.clipOfflinePlaylist || slot.clipCacheLoading) {
                 restoreOnlinePlayback(slot, '正在恢复在线播放…')
                     .catch(function (error) { showToast(error.message, 4800); });
             }
@@ -2631,7 +2820,12 @@
         seekSlider.addEventListener('pointerup', function () {
             slot.seekDragging = false;
         });
+        seekSlider.addEventListener('pointercancel', function () {
+            slot.seekDragging = false;
+            preview.hidden = true;
+        });
         video.addEventListener('loadedmetadata', function () {
+            if (web) { updateGrid(); }
             diagnosticLog('video-loadedmetadata', {
                 state: diagnosticSlotState(slot)
             });
@@ -2659,12 +2853,13 @@
             clearTimeout(slot.waitingTimer);
             if (!slot.clipCacheLoading) {
                 status.hidden = true;
+                slot.playbackPhase = '';
             }
             play.textContent = '❚❚';
             play.title = '暂停';
             reportStart(slot);
             scheduleNativeDecodeCheck(slot);
-            if (video.muted && video.volume > 0) {
+            if (!web && video.muted && video.volume > 0) {
                 video.muted = false;
             }
             diagnosticLog('video-playing', {
@@ -2681,7 +2876,17 @@
                     return;
                 }
                 if (!slot.clipCacheReady) {
+                    if (web && ['media-error', 'hls-fatal', 'tap-to-play'].includes(slot.playbackPhase)) { return; }
                     setPlaybackStatus(slot, 'network-buffering', '网络缓冲中…');
+                    if (web) {
+                        slot.waitingTimer = setTimeout(function () {
+                            if (!slot.stopped && !slot.switchingStream && !slot.clipCacheLoading &&
+                                slot.playbackPhase === 'network-buffering' &&
+                                video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+                                setPlaybackStatus(slot, 'network-stalled', '缓冲时间较长，轻触画面重新连接');
+                            }
+                        }, 6000);
+                    }
                     diagnosticLog('video-waiting-confirmed', {
                         source: 'network',
                         state: diagnosticSlotState(slot)
@@ -2722,6 +2927,7 @@
             });
         });
         video.addEventListener('play', function () {
+            resumeFinishedSlot(slot);
             reportProgress(slot, 'unpause');
             diagnosticLog('video-play', {
                 state: diagnosticSlotState(slot)
@@ -2740,7 +2946,7 @@
             });
         });
         video.addEventListener('volumechange', function () {
-            volumeSlider.value = String(video.muted ? 0 : video.volume);
+            if (!web) { volumeSlider.value = String(video.muted ? 0 : video.volume); }
             reportProgress(slot, 'volumechange');
         });
         video.addEventListener('ended', function () {
@@ -2750,6 +2956,9 @@
             if (slot.activeSegment) {
                 restartSegmentLoop(slot);
             } else {
+                // WebKit can report ended=true and paused=false, then silently
+                // resume when the user drags the seek slider back.
+                if (web && !video.paused) { video.pause(); }
                 reportStopped(slot);
             }
         });
@@ -2769,9 +2978,9 @@
                 switchToFallback(slot, 'native media error').catch(function () {});
                 return;
             }
-            status.hidden = false;
-            status.textContent = video.error ?
+            var message = video.error ?
                 '播放失败（媒体错误 ' + video.error.code + '）' : '视频播放失败';
+            setPlaybackStatus(slot, 'media-error', message + (web ? '，轻触重试' : ''));
         });
         populateSegments(slot);
         startSegmentBoundaryMonitor(slot);
@@ -2782,9 +2991,15 @@
         stream = stream || slot.stream;
         if (shouldUseHlsJs(slot, stream)) {
             if (!window.Hls || (typeof Hls.isSupported === 'function' && !Hls.isSupported())) {
-                return Promise.reject(new Error('当前 Chrome 无法使用 HLS.js 播放此转码流。'));
+                return Promise.reject(new Error('当前浏览器无法播放此 HLS 转码流。'));
             }
             var hlsConfig = createHlsConfig(slot, startPositionSeconds);
+            if (web && window.ManagedMediaSource) {
+                // iPhone requires either an AirPlay fallback or disabled remote
+                // playback before ManagedMediaSource can start streaming.
+                slot.video.disableRemotePlayback = true;
+                hlsConfig.preferManagedMediaSource = true;
+            }
             var hls = new Hls(hlsConfig);
             slot.hls = hls;
             slot.hlsMemoryLoaderEnabled = slot.mediaCacheEnabled;
@@ -2805,6 +3020,14 @@
             });
             return new Promise(function (resolve, reject) {
                 var settled = false;
+                if (web) {
+                    slot.cancelHlsAttach = function () {
+                        if (!settled) {
+                            settled = true;
+                            reject(new DOMException('已取消加载视频', 'AbortError'));
+                        }
+                    };
+                }
                 hls.on(Hls.Events.MANIFEST_PARSED, function (event, data) {
                     diagnosticLog('hls-manifest-parsed', {
                         levels: data && data.levels ? data.levels.length : 0,
@@ -2816,6 +3039,7 @@
                         return;
                     }
                     settled = true;
+                    slot.cancelHlsAttach = null;
                     // Manifest attachment is complete. Do not make callers wait
                     // for play() to resolve; that promise can remain pending
                     // until HLS has buffered the selected time position.
@@ -2838,8 +3062,9 @@
                         return;
                     }
                     Promise.resolve(playPromise).catch(function (error) {
+                        if (slot.stopped || slot.hls !== hls) { return; }
                         if (error.name === 'NotAllowedError') {
-                            slot.status.textContent = '点击画面开始播放';
+                            setPlaybackStatus(slot, 'tap-to-play', '点击画面开始播放');
                         } else {
                             diagnosticLog('hls-play-request-failed', {
                                 error: diagnosticError(error),
@@ -2918,7 +3143,7 @@
                             settled = true;
                             reject(error);
                         } else {
-                            setPlaybackStatus(slot, 'hls-fatal', error.message);
+                            setPlaybackStatus(slot, 'hls-fatal', error.message + (web ? '，轻触重试' : ''));
                         }
                     }
                 });
@@ -2954,8 +3179,9 @@
                 return;
             }
             Promise.resolve(playPromise).catch(function (error) {
+                if (slot.stopped || slot.stream && !streamMatches(slot.stream, stream)) { return; }
                 if (error.name === 'NotAllowedError') {
-                    slot.status.textContent = '点击画面开始播放';
+                    setPlaybackStatus(slot, 'tap-to-play', '点击画面开始播放');
                     return;
                 }
                 diagnosticLog('native-play-request-failed', {
@@ -2997,6 +3223,13 @@
         return Promise.resolve();
     }
 
+    function startProgressTimer(slot) {
+        clearInterval(slot.progressTimer);
+        slot.progressTimer = setInterval(function () {
+            reportProgress(slot, 'timeupdate');
+        }, PROGRESS_INTERVAL_MS);
+    }
+
     function addPayload(payload) {
         if (!payload || !payload.item || !payload.stream || !payload.endpoints) {
             throw new Error('收到的播放数据不完整。');
@@ -3004,8 +3237,8 @@
         if (slots.size >= MAX_SLOTS) {
             throw new Error('当前版本最多同时播放 ' + MAX_SLOTS + ' 个视频。');
         }
-        if (Array.from(slots.values()).some(function (slot) {
-            return slot.item.Id === payload.item.Id;
+        if (slots.has(payload.requestId) || Array.from(slots.values()).some(function (slot) {
+            return String(slot.item.Id) === String(payload.item.Id);
         })) {
             throw new Error('这个视频已经在多画面窗口中。');
         }
@@ -3076,9 +3309,11 @@
             },
             state: diagnosticSlotState(slot)
         });
+        var tile = createTile(slot);
         slots.set(slot.id, slot);
-        grid.appendChild(createTile(slot));
+        grid.appendChild(tile);
         updateGrid();
+        notifyPlayerChange();
         var initialStartSeconds = slot.startPositionMs / 1000;
         slot.startPositionMs = 0;
         return Promise.all([
@@ -3087,9 +3322,9 @@
             loadThumbnails(slot)
         ])
             .then(function () {
-                slot.progressTimer = setInterval(function () {
-                    reportProgress(slot, 'timeupdate');
-                }, PROGRESS_INTERVAL_MS);
+                if (slot.stopped) { return; }
+                startProgressTimer(slot);
+                if (web) { return slot.id; }
                 slot.diagnosticTimer = setInterval(function () {
                     if (slot.activeSegment && !slot.stopped) {
                         diagnosticLog('playback-snapshot', {
@@ -3103,7 +3338,7 @@
                     error: diagnosticError(error),
                     state: diagnosticSlotState(slot)
                 }, 'error');
-                removeSlot(slot.id);
+                if (slots.get(slot.id) === slot) { removeSlot(slot.id); }
                 throw error;
             });
     }
@@ -3165,7 +3400,7 @@
         }, settings.controlsIdleMs);
     }
 
-    chrome.runtime.onMessage.addListener(function (message) {
+    function onQueueUpdated(message) {
         if (message && message.type === 'EMBY_MULTIWINDOW_QUEUE_UPDATED') {
             playerWindowIdPromise.then(function (windowId) {
                 if (!message.targetWindowId || message.targetWindowId === windowId) {
@@ -3173,7 +3408,8 @@
                 }
             });
         }
-    });
+    }
+    if (!web) { chrome.runtime.onMessage.addListener(onQueueUpdated); }
     chrome.storage.onChanged.addListener(function (changes, area) {
         if (area === 'sync' && changes.previewWidth) {
             settings.previewWidth = Math.max(180,
@@ -3194,7 +3430,7 @@
                 'off' : 'memory';
             if (settings.mediaCacheMode === 'off') {
                 slots.forEach(function (slot) {
-                    if (!slot.activeSegment) {
+                    if (!slot.activeSegment || web && !slot.clipOfflinePlaylist && !slot.clipCacheLoading) {
                         return;
                     }
                     restoreOnlinePlayback(slot, '片段缓存已关闭 · 正在恢复在线播放…')
@@ -3215,7 +3451,7 @@
                 }
             });
         }
-        if (area === 'session' && Object.keys(changes).some(function (key) {
+        if (!web && area === 'session' && Object.keys(changes).some(function (key) {
             return key.indexOf(PENDING_PREFIX) === 0 && changes[key].newValue;
         })) {
             drainPending();
@@ -3224,7 +3460,7 @@
     ['pointermove', 'pointerdown', 'keydown'].forEach(function (name) {
         stage.addEventListener(name, revealControls);
     });
-    layoutMode.addEventListener('change', function () {
+    if (layoutMode) layoutMode.addEventListener('change', function () {
         settings.playerLayout = layoutMode.value === 'column' ? 'column' : 'grid';
         updateGrid();
         revealControls();
@@ -3237,8 +3473,10 @@
     });
     function toggleFullscreen() {
         try {
-            var action = document.fullscreenElement ? document.exitFullscreen() :
-                stage.requestFullscreen({navigationUI: 'hide'});
+            var exit = document.exitFullscreen || document.webkitExitFullscreen;
+            var enter = stage.requestFullscreen || stage.webkitRequestFullscreen;
+            var action = document.fullscreenElement || document.webkitFullscreenElement ?
+                exit.call(document) : enter.call(stage, {navigationUI: 'hide'});
             Promise.resolve(action).catch(function (error) {
                 showToast(error.message || '无法进入全屏，请使用浏览器的全屏功能。', 4800);
             });
@@ -3246,16 +3484,18 @@
             showToast('此浏览器无法进入全屏，请使用浏览器的全屏功能。', 4800);
         }
     }
-    fullscreenButton.hidden = !document.fullscreenEnabled;
+    fullscreenButton.hidden = !(document.fullscreenEnabled || document.webkitFullscreenEnabled);
     fullscreenButton.addEventListener('click', toggleFullscreen);
-    document.addEventListener('fullscreenchange', function () {
-        var active = !!document.fullscreenElement;
+    function syncFullscreen() {
+        var active = !!(document.fullscreenElement || document.webkitFullscreenElement);
         fullscreenButton.textContent = active ? '⤢' : '⛶';
         fullscreenButton.title = active ? '退出全屏（Esc / F）' : '全屏（F / 双击画面）';
         fullscreenButton.setAttribute('aria-label', active ? '退出全屏' : '全屏');
         fullscreenButton.setAttribute('aria-pressed', String(active));
         revealControls();
-    });
+    }
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
     stage.addEventListener('dblclick', function (event) {
         if (event.target === stage || event.target === grid || event.target.tagName === 'VIDEO') {
             event.preventDefault();
@@ -3268,7 +3508,7 @@
         event.preventDefault();
         toggleFullscreen();
     });
-    newWindowButton.addEventListener('click', function () {
+    function openExtensionWindow() {
         newWindowButton.disabled = true;
         chrome.runtime.sendMessage({
             type: 'EMBY_MULTIWINDOW_NEW_PLAYER'
@@ -3282,7 +3522,8 @@
         }).finally(function () {
             newWindowButton.disabled = false;
         });
-    });
+    }
+    if (!web) { newWindowButton.addEventListener('click', openExtensionWindow); }
     window.addEventListener('error', function (event) {
         diagnosticLog('window-error', {
             message: event.message || '',
@@ -3298,33 +3539,38 @@
         }, 'error');
     });
     window.addEventListener('pagehide', function () {
+        if (web) {
+            slots.forEach(function (slot) { removeSlot(slot.id, true); });
+            return;
+        }
         diagnosticLog('player-pagehide', {
             slots: Array.from(slots.values()).map(diagnosticSlotState)
         });
         flushDiagnosticLogsOnPageHide();
     });
-    window.addEventListener('beforeunload', function () {
+    function closeExtensionWindow() {
         slots.forEach(function (slot) {
             reportStopped(slot, true);
             destroyMedia(slot);
         });
-    });
+    }
+    if (!web) { window.addEventListener('beforeunload', closeExtensionWindow); }
 
     settingsReadyPromise = chrome.storage.sync.get({
         previewWidth: 280,
         controlsIdleSeconds: DEFAULT_CONTROLS_IDLE_MS / 1000,
         playerLayout: 'grid',
-        mediaCacheMode: 'memory',
+        mediaCacheMode: web ? 'off' : 'memory',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB,
         mediaCacheLimitVersion: 0
     }).then(function (stored) {
         var migratedLimit = stored.mediaCacheLimitMb;
         var migration = Promise.resolve();
-        if (Number(stored.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION &&
+        if (!web && Number(stored.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION &&
             Number(migratedLimit) === 256) {
             migratedLimit = DEFAULT_MEDIA_CACHE_LIMIT_MB;
         }
-        if (Number(stored.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION) {
+        if (!web && Number(stored.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION) {
             migration = chrome.storage.sync.set({
                 mediaCacheLimitMb: clampMediaCacheLimit(migratedLimit),
                 mediaCacheLimitVersion: MEDIA_CACHE_LIMIT_VERSION
@@ -3350,7 +3596,25 @@
     });
     updateGrid();
     revealControls();
-    settingsReadyPromise.finally(function () {
-        drainPending();
-    });
-})();
+    if (web) {
+        window.addEventListener('resize', updateGrid);
+        window.EmbyMultiWindowPlayer = {
+            add: async function (payload) {
+                await settingsReadyPromise;
+                return addPayload(payload);
+            },
+            items: function () {
+                var tiles = Array.from(grid.querySelectorAll('.tile'));
+                return Array.from(slots.values()).sort(function (a, b) {
+                    return tiles.indexOf(a.tile) - tiles.indexOf(b.tile);
+                }).map(function (slot) { return {id: slot.id, item: slot.item}; });
+            },
+            remove: function (id) { removeSlot(id); },
+            clear: function () { slots.forEach(function (slot) { removeSlot(slot.id); }); },
+            toast: showToast,
+            canCache: canCache
+        };
+    } else {
+        settingsReadyPromise.finally(function () { drainPending(); });
+    }
+})(document.body.dataset.multiWindow === 'web', typeof chrome !== 'undefined' ? chrome : null);

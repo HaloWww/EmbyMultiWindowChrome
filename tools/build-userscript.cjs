@@ -11,7 +11,7 @@ const header = `// ==UserScript==
 // @version      ${version}
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  Emby 四画面播放、网格与上下排列、片段离线内存循环、滚轮缩放与中键二维平移
+// @description  从 Emby 详情页或播放页加入四画面，支持进度接续、网格与竖排、片段内存循环和缩放平移
 // @match        http://*/*
 // @match        https://*/*
 // @run-at       document-start
@@ -43,7 +43,8 @@ const hlsCdn = 'https://cdn.jsdelivr.net/npm/hls.js@1.7.0-beta.2/dist/hls.min.js
 const releaseHeader = greasyFork ? header
     .replace('// @name         Emby Multi Window', '// @name         Emby Multi Window\n// @name:zh-CN   Emby 多画面播放器')
     .replace('// @match        http://*/*\n// @match        https://*/*',
-        '// @match        http://*/web/*\n// @match        https://*/web/*')
+        '// @match        http://*/web/*\n// @match        https://*/web/*\n' +
+        '// @match        http://*/*/web/*\n// @match        https://*/*/web/*')
     .replace('// @grant        GM_addStyle', '// @grant        GM_addStyle\n// @grant        GM_getResourceText')
     .replace(/^\/\/ @(?:updateURL|downloadURL).*\n/gm, '')
     .replace('// ==/UserScript==', '// @require      ' + hlsCdn + '\n// @resource     embyHlsWorker ' + workerCdn + '\n// ==/UserScript==') : header;

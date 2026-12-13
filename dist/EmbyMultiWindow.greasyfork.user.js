@@ -2,12 +2,14 @@
 // @name         Emby Multi Window
 // @name:zh-CN   Emby 多画面播放器
 // @namespace    https://github.com/HaloWww/EmbyMultiWindowChrome
-// @version      0.7.32
+// @version      0.7.33
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  Emby 四画面播放、网格与上下排列、片段离线内存循环、滚轮缩放与中键二维平移
+// @description  从 Emby 详情页或播放页加入四画面，支持进度接续、网格与竖排、片段内存循环和缩放平移
 // @match        http://*/web/*
 // @match        https://*/web/*
+// @match        http://*/*/web/*
+// @match        https://*/*/web/*
 // @run-at       document-start
 // @noframes
 // @sandbox      JavaScript
@@ -29,7 +31,7 @@
 
 (function () {
 'use strict';
-const VERSION = "0.7.32";
+const VERSION = "0.7.33";
 /* Bundled HLS.js license:
 Copyright (c) 2017 Dailymotion (http://www.dailymotion.com)
 
@@ -66,11 +68,11 @@ const document = window.document;
 const location = window.location;
 const fetch = gmFetch;
 const WORKER_SOURCE = GM_getResourceText('embyHlsWorker');
-const PLAYER_HTML = "<!doctype html>\r\n<html lang=\"zh-CN\">\r\n<head>\r\n    <meta charset=\"utf-8\">\r\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\r\n    <title>&#8203;</title>\r\n    <link rel=\"stylesheet\" href=\"player.css\">\r\n</head>\r\n<body>\r\n    <main id=\"stage\" aria-live=\"polite\">\r\n        <div id=\"grid\"></div>\r\n        <div id=\"windowTools\">\r\n            <label class=\"layout-control\" id=\"layoutControl\" hidden>\r\n                <span>布局</span>\r\n                <select id=\"layoutMode\" aria-label=\"画面布局\" title=\"画面布局\">\r\n                    <option value=\"grid\">网格</option>\r\n                    <option value=\"column\">单列竖排</option>\r\n                </select>\r\n            </label>\r\n            <button id=\"newWindow\" type=\"button\" title=\"新建一个独立的多画面窗口\" aria-label=\"新建窗口\">\r\n                <span aria-hidden=\"true\">＋</span>\r\n            </button>\r\n            <button id=\"fullscreen\" type=\"button\" title=\"全屏（F / 双击画面）\" aria-label=\"全屏\" aria-pressed=\"false\">⛶</button>\r\n        </div>\r\n        <div id=\"empty\">\r\n            <div class=\"empty-icon\">▦</div>\r\n            <div>在 Emby 视频详情页或播放页点击“加入更多画面”</div>\r\n        </div>\r\n        <div id=\"toast\" role=\"status\"></div>\r\n    </main>\r\n    <script src=\"hls.js\"></script>\r\n    <script src=\"portraitfit.js\"></script>\r\n    <script src=\"player.js\"></script>\r\n</body>\r\n</html>\r\n";
-const PLAYER_CSS = ":root {\r\n    color-scheme: dark;\r\n    --preview-width: 280px;\r\n    background: #080808;\r\n}\r\n\r\n* {\r\n    box-sizing: border-box;\r\n}\r\n\r\nhtml,\r\nbody,\r\n#stage {\r\n    width: 100%;\r\n    height: 100%;\r\n    margin: 0;\r\n    overflow: hidden;\r\n}\r\n\r\nbody {\r\n    color: #fff;\r\n    background: #080808;\r\n    font-family: system-ui, -apple-system, \"Segoe UI\", sans-serif;\r\n}\r\n\r\n#stage {\r\n    position: relative;\r\n}\r\n\r\n#stage.controls-hidden {\r\n    cursor: none;\r\n}\r\n\r\n#grid {\r\n    display: grid;\r\n    width: 100%;\r\n    height: 100%;\r\n    gap: 1px;\r\n    padding: 0;\r\n}\r\n\r\n#windowTools {\r\n    position: fixed;\r\n    top: 7px;\r\n    right: 43px;\r\n    z-index: 12;\r\n    display: flex;\r\n    align-items: center;\r\n    gap: 6px;\r\n    transition: opacity .18s ease;\r\n}\r\n\r\n#windowTools button {\r\n    display: inline-flex;\r\n    width: 30px;\r\n    height: 30px;\r\n    align-items: center;\r\n    justify-content: center;\r\n    gap: 5px;\r\n    padding: 0;\r\n    border: 1px solid rgba(255, 255, 255, .2);\r\n    border-radius: 999px;\r\n    color: rgba(255, 255, 255, .9);\r\n    background: rgba(12, 12, 12, .78);\r\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .28);\r\n    font: 18px/1 system-ui, sans-serif;\r\n    backdrop-filter: blur(7px);\r\n    cursor: pointer;\r\n}\r\n\r\n#windowTools button:hover {\r\n    border-color: rgba(117, 204, 111, .72);\r\n    background: rgba(24, 24, 24, .94);\r\n}\r\n\r\n#windowTools button:disabled {\r\n    opacity: .55;\r\n    cursor: wait;\r\n}\r\n\r\n#windowTools button[hidden] { display: none; }\r\n\r\n#windowTools .layout-control {\r\n    display: inline-flex;\r\n    height: 30px;\r\n    align-items: center;\r\n    gap: 4px;\r\n    padding: 0 7px;\r\n    border: 1px solid rgba(255, 255, 255, .2);\r\n    border-radius: 999px;\r\n    background: rgba(12, 12, 12, .88);\r\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .28);\r\n    font-size: 12px;\r\n    white-space: nowrap;\r\n}\r\n\r\n#windowTools .layout-control[hidden] { display: none; }\r\n\r\n#layoutMode {\r\n    min-width: 0;\r\n    height: 28px;\r\n    padding: 0 2px;\r\n    border: 0;\r\n    border-radius: 4px;\r\n    color: #fff;\r\n    background: #151515;\r\n    font: inherit;\r\n    cursor: pointer;\r\n}\r\n\r\n#layoutMode:focus-visible {\r\n    outline: 2px solid #75cc6f;\r\n    outline-offset: 1px;\r\n}\r\n\r\n#stage:fullscreen { background: #000; }\r\n\r\n#empty {\r\n    position: absolute;\r\n    inset: 0;\r\n    display: flex;\r\n    flex-direction: column;\r\n    align-items: center;\r\n    justify-content: center;\r\n    gap: 14px;\r\n    color: #aaa;\r\n    font-size: 15px;\r\n    text-align: center;\r\n}\r\n\r\n#empty[hidden] {\r\n    display: none;\r\n}\r\n\r\n.empty-icon {\r\n    color: #52b54b;\r\n    font-size: 44px;\r\n}\r\n\r\n.tile {\r\n    position: relative;\r\n    min-width: 0;\r\n    min-height: 0;\r\n    overflow: hidden;\r\n    border: 0;\r\n    border-radius: 0;\r\n    background: #000;\r\n}\r\n\r\n.tile video {\r\n    display: block;\r\n    width: 100%;\r\n    height: 100%;\r\n    background: #000;\r\n    object-fit: contain;\r\n}\r\n\r\n.title {\r\n    position: absolute;\r\n    top: 0;\r\n    right: 0;\r\n    left: 0;\r\n    z-index: 2;\r\n    overflow: hidden;\r\n    padding: 9px 116px 27px 42px;\r\n    background: linear-gradient(to bottom, rgba(0, 0, 0, .72), transparent);\r\n    font-size: 13px;\r\n    font-weight: 600;\r\n    pointer-events: none;\r\n    text-overflow: ellipsis;\r\n    white-space: nowrap;\r\n}\r\n\r\n.drag-handle {\r\n    position: absolute;\r\n    top: 6px;\r\n    left: 7px;\r\n    z-index: 5;\r\n    display: grid;\r\n    width: 27px;\r\n    height: 28px;\r\n    padding: 0;\r\n    border: 0;\r\n    place-items: center;\r\n    color: rgba(255, 255, 255, .78);\r\n    background: transparent;\r\n    font-size: 18px;\r\n    line-height: 1;\r\n    cursor: grab;\r\n}\r\n\r\n.drag-handle:active {\r\n    cursor: grabbing;\r\n}\r\n\r\n.tile.dragging {\r\n    opacity: .42;\r\n}\r\n\r\n.tile.drop-before {\r\n    box-shadow: inset 3px 0 #52b54b;\r\n}\r\n\r\n.tile.drop-after {\r\n    box-shadow: inset -3px 0 #52b54b;\r\n}\r\n\r\n#grid[data-layout=\"column\"] .tile.drop-before {\r\n    box-shadow: inset 0 3px #52b54b;\r\n}\r\n\r\n#grid[data-layout=\"column\"] .tile.drop-after {\r\n    box-shadow: inset 0 -3px #52b54b;\r\n}\r\n\r\n.close {\r\n    position: absolute;\r\n    top: 6px;\r\n    right: 6px;\r\n    z-index: 5;\r\n    width: 30px;\r\n    height: 30px;\r\n    padding: 0;\r\n    border: 0;\r\n    border-radius: 50%;\r\n    color: #fff;\r\n    background: rgba(0, 0, 0, .68);\r\n    font-size: 20px;\r\n    line-height: 30px;\r\n    cursor: pointer;\r\n}\r\n\r\n.close:hover {\r\n    background: #c62828;\r\n}\r\n\r\n.status {\r\n    position: absolute;\r\n    inset: 0;\r\n    z-index: 3;\r\n    display: flex;\r\n    align-items: center;\r\n    justify-content: center;\r\n    padding: 20px;\r\n    color: #fff;\r\n    background: rgba(0, 0, 0, .62);\r\n    font-size: 14px;\r\n    text-align: center;\r\n    cursor: pointer;\r\n}\r\n\r\n.status[hidden] {\r\n    display: none;\r\n}\r\n\r\n.controls {\r\n    position: absolute;\r\n    right: 0;\r\n    bottom: 0;\r\n    left: 0;\r\n    z-index: 4;\r\n    display: grid;\r\n    grid-template-areas:\r\n        \"segments\"\r\n        \"seek\"\r\n        \"transport\";\r\n    grid-template-rows: auto 18px 30px;\r\n    gap: 5px;\r\n    padding: 30px 10px 8px;\r\n    background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, .9));\r\n}\r\n\r\n.segments {\r\n    grid-area: segments;\r\n    display: flex;\r\n    min-width: 0;\r\n    justify-content: center;\r\n}\r\n\r\n.segments {\r\n    position: relative;\r\n}\r\n\r\n.segments::before {\r\n    position: absolute;\r\n    top: 50%;\r\n    left: max(7px, calc(50% - 174px));\r\n    z-index: 1;\r\n    color: #75cc6f;\r\n    content: \"↻\";\r\n    font-size: 14px;\r\n    pointer-events: none;\r\n    transform: translateY(-52%);\r\n}\r\n\r\n.segments::after {\r\n    position: absolute;\r\n    top: 50%;\r\n    right: max(8px, calc(50% - 174px));\r\n    border-top: 5px solid rgba(255, 255, 255, .72);\r\n    border-right: 4px solid transparent;\r\n    border-left: 4px solid transparent;\r\n    content: \"\";\r\n    pointer-events: none;\r\n    transform: translateY(-30%);\r\n}\r\n\r\n.segments select {\r\n    appearance: none;\r\n    width: min(100%, 360px);\r\n    min-width: 0;\r\n    height: 29px;\r\n    padding: 0 29px 0 29px;\r\n    border: 1px solid rgba(255, 255, 255, .18);\r\n    border-radius: 999px;\r\n    color: rgba(255, 255, 255, .94);\r\n    background: linear-gradient(180deg, rgba(40, 40, 40, .9), rgba(17, 17, 17, .9));\r\n    box-shadow: inset 0 1px rgba(255, 255, 255, .06), 0 2px 8px rgba(0, 0, 0, .2);\r\n    font: 12px system-ui, sans-serif;\r\n    cursor: pointer;\r\n}\r\n\r\n.segments select:hover,\r\n.segments select:focus {\r\n    border-color: rgba(117, 204, 111, .58);\r\n    outline: none;\r\n}\r\n\r\n.segments select option {\r\n    color: #171717;\r\n    background: #f4f4f4;\r\n}\r\n\r\n.segments select option:checked {\r\n    color: #fff;\r\n    background: #397f35;\r\n}\r\n\r\n.segments select option:disabled {\r\n    color: #666;\r\n    background: #e7e7e7;\r\n}\r\n\r\n.segments select:disabled {\r\n    color: rgba(255, 255, 255, .5);\r\n    cursor: default;\r\n    opacity: .72;\r\n}\r\n\r\n.seek {\r\n    position: relative;\r\n    grid-area: seek;\r\n    height: 18px;\r\n}\r\n\r\n.seek > input {\r\n    width: 100%;\r\n    height: 18px;\r\n    margin: 0;\r\n    accent-color: #52b54b;\r\n    cursor: pointer;\r\n}\r\n\r\n.preview {\r\n    position: absolute;\r\n    bottom: 58px;\r\n    width: var(--preview-width);\r\n    min-height: 34px;\r\n    overflow: hidden;\r\n    border-radius: 6px;\r\n    color: #fff;\r\n    background: #111;\r\n    box-shadow: 0 4px 16px rgba(0, 0, 0, .68);\r\n    pointer-events: none;\r\n    transform: translateX(-50%);\r\n}\r\n\r\n.preview.no-image {\r\n    min-height: 0;\r\n    border: 1px solid rgba(255, 255, 255, .2);\r\n    border-radius: 999px;\r\n    background: rgba(12, 12, 12, .94);\r\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .52);\r\n}\r\n\r\n.preview[hidden],\r\n.preview-image[hidden] {\r\n    display: none;\r\n}\r\n\r\n.preview-image {\r\n    width: 100%;\r\n    aspect-ratio: 16 / 9;\r\n    background: #000 center / contain no-repeat;\r\n}\r\n\r\n.preview-text {\r\n    overflow: hidden;\r\n    padding: 5px 8px;\r\n    font-size: 12px;\r\n    text-align: center;\r\n    text-overflow: ellipsis;\r\n    white-space: nowrap;\r\n}\r\n\r\n.preview.no-image .preview-text {\r\n    padding: 6px 11px;\r\n    color: rgba(255, 255, 255, .94);\r\n    font-size: 11px;\r\n    font-variant-numeric: tabular-nums;\r\n    letter-spacing: .02em;\r\n}\r\n\r\n.transport {\r\n    grid-area: transport;\r\n    display: flex;\r\n    min-width: 0;\r\n    height: 30px;\r\n    align-items: center;\r\n    gap: 8px;\r\n}\r\n\r\n.play {\r\n    flex: none;\r\n    width: 34px;\r\n    height: 30px;\r\n    padding: 0;\r\n    border: 0;\r\n    border-radius: 5px;\r\n    color: #fff;\r\n    background: rgba(255, 255, 255, .15);\r\n    font-size: 16px;\r\n    cursor: pointer;\r\n}\r\n\r\n.volume {\r\n    display: flex;\r\n    width: min(34%, 150px);\r\n    min-width: 76px;\r\n    align-items: center;\r\n    gap: 5px;\r\n}\r\n\r\n.volume input {\r\n    width: 100%;\r\n    min-width: 0;\r\n    accent-color: #52b54b;\r\n}\r\n\r\n.time {\r\n    margin-left: auto;\r\n    font-size: 11px;\r\n    white-space: nowrap;\r\n}\r\n\r\n.title,\r\n.close,\r\n.status,\r\n.controls {\r\n    transition: opacity .18s ease;\r\n}\r\n\r\n.controls-hidden .title,\r\n.controls-hidden .close,\r\n.controls-hidden .drag-handle,\r\n.controls-hidden #windowTools,\r\n.controls-hidden .status[data-phase=\"clip-cache\"],\r\n.controls-hidden .status[data-phase=\"memory-ready\"],\r\n.controls-hidden .controls {\r\n    opacity: 0;\r\n    pointer-events: none;\r\n}\r\n\r\n.controls-hidden #windowTools:focus-within {\r\n    opacity: 1;\r\n    pointer-events: auto;\r\n}\r\n\r\n#toast {\r\n    position: fixed;\r\n    right: 18px;\r\n    bottom: 18px;\r\n    z-index: 20;\r\n    max-width: min(390px, calc(100vw - 36px));\r\n    padding: 10px 13px;\r\n    border: 1px solid rgba(255, 255, 255, .16);\r\n    border-radius: 7px;\r\n    color: #fff;\r\n    background: rgba(20, 20, 20, .95);\r\n    box-shadow: 0 7px 24px rgba(0, 0, 0, .45);\r\n    font-size: 13px;\r\n    opacity: 0;\r\n    pointer-events: none;\r\n    transform: translateY(7px);\r\n    transition: opacity .18s ease, transform .18s ease;\r\n}\r\n\r\n#toast.visible {\r\n    opacity: 1;\r\n    transform: translateY(0);\r\n}\r\n\r\n@media (max-width: 620px) {\r\n    #windowTools {\r\n        top: 41px;\r\n    }\r\n\r\n    #stage.has-layout-control #windowTools {\r\n        top: 7px;\r\n    }\r\n\r\n    #stage.has-layout-control #grid {\r\n        padding-top: 44px;\r\n    }\r\n}\r\n\r\n@media (max-height: 520px) {\r\n    .controls {\r\n        grid-template-areas: \"seek seek\" \"segments transport\";\r\n        grid-template-columns: minmax(130px, .8fr) minmax(210px, 1.2fr);\r\n        grid-template-rows: 18px 30px;\r\n    }\r\n\r\n    .segments select {\r\n        width: 100%;\r\n    }\r\n\r\n    .preview {\r\n        bottom: 24px;\r\n    }\r\n}\r\n";
-const OPTIONS_HTML = "<!doctype html>\r\n<html lang=\"zh-CN\">\r\n<head>\r\n    <meta charset=\"utf-8\">\r\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\r\n    <title>Emby 多画面设置</title>\r\n    <link rel=\"stylesheet\" href=\"options.css\">\r\n</head>\r\n<body>\r\n    <main>\r\n        <header>\r\n            <div class=\"mark\">▦</div>\r\n            <div>\r\n                <h1>Emby 多画面设置</h1>\r\n                <p>设置会自动应用到已打开的多画面窗口。</p>\r\n            </div>\r\n        </header>\r\n\r\n        <section>\r\n            <h2>适配的网址</h2>\r\n            <p class=\"explain site-help\">\r\n                只有列表中的 HTTP/HTTPS 地址会加载 Emby 多画面功能。省略端口表示允许该主机的任意端口。\r\n            </p>\r\n            <div class=\"site-editor\">\r\n                <input id=\"siteInput\" type=\"text\"\r\n                    placeholder=\"例如：http://192.168.8.8:8096\"\r\n                    aria-label=\"Emby 服务器网址\">\r\n                <button id=\"addSite\" type=\"button\">添加网址</button>\r\n            </div>\r\n            <div id=\"siteError\" role=\"alert\"></div>\r\n            <ul id=\"siteList\" aria-label=\"已适配的网址\"></ul>\r\n            <p class=\"site-note\">支持示例：<code>https://emby.example.com</code>、<code>https://*.example.com</code>。修改后请刷新 Emby 页面。</p>\r\n        </section>\r\n\r\n        <section>\r\n            <div class=\"setting-head\">\r\n                <label for=\"previewWidth\">进度预览窗口宽度</label>\r\n                <output id=\"previewWidthValue\" for=\"previewWidth\">280 px</output>\r\n            </div>\r\n            <input id=\"previewWidth\" type=\"range\" min=\"180\" max=\"520\" step=\"10\" value=\"280\">\r\n            <div class=\"scale\"><span>180 px</span><span>520 px</span></div>\r\n            <div id=\"previewSample\">\r\n                <div class=\"sample-image\">预览画面</div>\r\n                <div class=\"sample-time\">章节名称 · 12:34</div>\r\n            </div>\r\n        </section>\r\n\r\n        <section>\r\n            <div class=\"setting-head\">\r\n                <label for=\"controlsIdleSeconds\">控件自动隐藏延迟</label>\r\n                <output id=\"controlsIdleSecondsValue\"\r\n                    for=\"controlsIdleSeconds\">2.5 秒</output>\r\n            </div>\r\n            <input id=\"controlsIdleSeconds\" type=\"range\"\r\n                min=\"0.5\" max=\"30\" step=\"0.5\" value=\"2.5\">\r\n            <div class=\"scale\"><span>0.5 秒</span><span>30 秒</span></div>\r\n            <p class=\"site-note\">\r\n                鼠标、键盘停止操作后，标题、播放控件和缓存进度提示会在设定时间后一起隐藏。\r\n            </p>\r\n        </section>\r\n\r\n        <section>\r\n            <h2>循环片段缓存</h2>\r\n            <p class=\"explain cache-help\">\r\n                普通播放始终优先直连，不会写入扩展缓存。选择循环片段后才会完整预取对应 HLS 分片，完成后停止服务器转码并从内存循环；关闭画面后立即释放该路缓存。\r\n            </p>\r\n            <div class=\"cache-setting\">\r\n                <label for=\"mediaCacheMode\">片段缓存方式</label>\r\n                <select id=\"mediaCacheMode\">\r\n                    <option value=\"memory\">每路内存缓存</option>\r\n                    <option value=\"off\">关闭缓存，在线循环</option>\r\n                </select>\r\n            </div>\r\n            <div id=\"cacheLimitRow\">\r\n                <div class=\"setting-head\">\r\n                    <label for=\"mediaCacheLimitMb\">每路最大缓存</label>\r\n                    <output id=\"mediaCacheLimitValue\" for=\"mediaCacheLimitMb\">4 GB</output>\r\n                </div>\r\n                <input id=\"mediaCacheLimitMb\" type=\"range\"\r\n                    min=\"256\" max=\"16384\" step=\"256\" value=\"4096\">\r\n                <div class=\"scale\"><span>256 MB</span><span>16 GB</span></div>\r\n            </div>\r\n            <p class=\"site-note\">\r\n                容量上限只用于片段完整预取。关闭片段缓存后，选中的片段仍会循环，但会继续读取服务器。直连 MP4 的 HTTP 缓存仍由 Chrome 和 Emby 的 Range 策略控制。\r\n            </p>\r\n        </section>\r\n\r\n        <section>\r\n            <h2>多画面窗口</h2>\r\n            <p class=\"explain\">窗口大小会在拖动后自动记忆。重置后，下次新建窗口使用 1100 × 720。</p>\r\n            <button id=\"resetWindow\" type=\"button\">恢复默认窗口大小</button>\r\n        </section>\r\n\r\n        <div id=\"saved\" role=\"status\">设置已保存</div>\r\n    </main>\r\n    <script src=\"options.js\"></script>\r\n</body>\r\n</html>\r\n";
-const OPTIONS_CSS = ":root {\r\n    color-scheme: dark;\r\n    background: #111;\r\n}\r\n\r\n* {\r\n    box-sizing: border-box;\r\n}\r\n\r\nbody {\r\n    min-width: 520px;\r\n    margin: 0;\r\n    color: #eee;\r\n    background: #111;\r\n    font-family: system-ui, -apple-system, \"Segoe UI\", sans-serif;\r\n}\r\n\r\nmain {\r\n    width: min(720px, calc(100vw - 32px));\r\n    margin: 36px auto;\r\n}\r\n\r\nheader {\r\n    display: flex;\r\n    align-items: center;\r\n    gap: 16px;\r\n    margin-bottom: 26px;\r\n}\r\n\r\n.mark {\r\n    color: #52b54b;\r\n    font-size: 44px;\r\n}\r\n\r\nh1,\r\nh2,\r\np {\r\n    margin: 0;\r\n}\r\n\r\nh1 {\r\n    font-size: 25px;\r\n}\r\n\r\nh2 {\r\n    margin-bottom: 9px;\r\n    font-size: 17px;\r\n}\r\n\r\nheader p,\r\n.explain {\r\n    margin-top: 5px;\r\n    color: #aaa;\r\n    font-size: 13px;\r\n}\r\n\r\nsection {\r\n    margin-bottom: 18px;\r\n    padding: 20px;\r\n    border: 1px solid #333;\r\n    border-radius: 10px;\r\n    background: #1a1a1a;\r\n}\r\n\r\n.site-help {\r\n    margin-bottom: 13px;\r\n}\r\n\r\n.site-editor {\r\n    display: flex;\r\n    align-items: stretch;\r\n    gap: 8px;\r\n}\r\n\r\n.site-editor input {\r\n    min-width: 0;\r\n    flex: 1;\r\n    padding: 9px 11px;\r\n    border: 1px solid #444;\r\n    border-radius: 6px;\r\n    color: #fff;\r\n    background: #111;\r\n    font: 13px system-ui, sans-serif;\r\n}\r\n\r\n.site-editor input:focus {\r\n    border-color: #62ba5d;\r\n    outline: none;\r\n    box-shadow: 0 0 0 2px rgba(82, 181, 75, .18);\r\n}\r\n\r\n.site-editor button {\r\n    margin-top: 0;\r\n}\r\n\r\n#siteError {\r\n    min-height: 19px;\r\n    padding-top: 5px;\r\n    color: #ff8b8b;\r\n    font-size: 12px;\r\n}\r\n\r\n#siteList {\r\n    display: grid;\r\n    gap: 7px;\r\n    margin: 5px 0 0;\r\n    padding: 0;\r\n    list-style: none;\r\n}\r\n\r\n#siteList li {\r\n    display: flex;\r\n    min-width: 0;\r\n    align-items: center;\r\n    gap: 10px;\r\n    padding: 8px 9px 8px 11px;\r\n    border: 1px solid #333;\r\n    border-radius: 7px;\r\n    background: #141414;\r\n}\r\n\r\n#siteList code {\r\n    overflow: hidden;\r\n    flex: 1;\r\n    color: #d7d7d7;\r\n    font-size: 12px;\r\n    text-overflow: ellipsis;\r\n    white-space: nowrap;\r\n}\r\n\r\n#siteList button {\r\n    margin: 0;\r\n    padding: 4px 9px;\r\n    border-color: #493838;\r\n    color: #ffb0b0;\r\n    font-size: 12px;\r\n}\r\n\r\n.site-note {\r\n    margin-top: 11px;\r\n    color: #888;\r\n    font-size: 12px;\r\n}\r\n\r\n.site-note code {\r\n    color: #aaa;\r\n}\r\n\r\n.cache-help {\r\n    margin-bottom: 15px;\r\n}\r\n\r\n.cache-setting {\r\n    display: flex;\r\n    align-items: center;\r\n    justify-content: space-between;\r\n    gap: 16px;\r\n    margin-bottom: 18px;\r\n}\r\n\r\n.cache-setting label {\r\n    font-weight: 600;\r\n}\r\n\r\n.cache-setting select {\r\n    min-width: 180px;\r\n    padding: 8px 30px 8px 10px;\r\n    border: 1px solid #444;\r\n    border-radius: 6px;\r\n    color: #eee;\r\n    background: #222;\r\n}\r\n\r\n#cacheLimitRow.is-disabled {\r\n    opacity: .42;\r\n}\r\n\r\n#mediaCacheLimitMb {\r\n    width: 100%;\r\n    accent-color: #52b54b;\r\n}\r\n\r\n.setting-head {\r\n    display: flex;\r\n    justify-content: space-between;\r\n    margin-bottom: 14px;\r\n}\r\n\r\n.setting-head label {\r\n    font-weight: 600;\r\n}\r\n\r\noutput {\r\n    color: #75cc6f;\r\n    font-variant-numeric: tabular-nums;\r\n}\r\n\r\n#previewWidth,\r\n#controlsIdleSeconds {\r\n    width: 100%;\r\n    accent-color: #52b54b;\r\n}\r\n\r\n.scale {\r\n    display: flex;\r\n    justify-content: space-between;\r\n    color: #888;\r\n    font-size: 11px;\r\n}\r\n\r\n#previewSample {\r\n    width: 280px;\r\n    max-width: 100%;\r\n    margin: 22px auto 0;\r\n    overflow: hidden;\r\n    border-radius: 7px;\r\n    background: #0b0b0b;\r\n    box-shadow: 0 5px 20px rgba(0, 0, 0, .45);\r\n}\r\n\r\n.sample-image {\r\n    display: flex;\r\n    aspect-ratio: 16 / 9;\r\n    align-items: center;\r\n    justify-content: center;\r\n    color: #777;\r\n    background: linear-gradient(135deg, #151515, #292929);\r\n}\r\n\r\n.sample-time {\r\n    padding: 6px 8px;\r\n    font-size: 12px;\r\n    text-align: center;\r\n}\r\n\r\nbutton {\r\n    margin-top: 15px;\r\n    padding: 8px 14px;\r\n    border: 1px solid #4a4a4a;\r\n    border-radius: 6px;\r\n    color: #fff;\r\n    background: #2a2a2a;\r\n    cursor: pointer;\r\n}\r\n\r\nbutton:hover {\r\n    background: #343434;\r\n}\r\n\r\n#saved {\r\n    position: fixed;\r\n    right: 22px;\r\n    bottom: 20px;\r\n    padding: 9px 12px;\r\n    border-radius: 6px;\r\n    color: #fff;\r\n    background: #2d7d2a;\r\n    opacity: 0;\r\n    transform: translateY(7px);\r\n    transition: opacity .18s ease, transform .18s ease;\r\n}\r\n\r\n#saved.visible {\r\n    opacity: 1;\r\n    transform: translateY(0);\r\n}\r\n";
-const ENTRY_CSS = "#emby-multiwindow-toast {\r\n    position: fixed;\r\n    right: 22px;\r\n    bottom: 22px;\r\n    z-index: 2147483647;\r\n    max-width: min(380px, calc(100vw - 44px));\r\n    padding: 11px 14px;\r\n    border: 1px solid rgba(255, 255, 255, .16);\r\n    border-radius: 8px;\r\n    color: #fff;\r\n    background: rgba(16, 16, 16, .96);\r\n    box-shadow: 0 8px 30px rgba(0, 0, 0, .42);\r\n    font: 14px/1.45 system-ui, -apple-system, \"Segoe UI\", sans-serif;\r\n    opacity: 0;\r\n    pointer-events: none;\r\n    transform: translateY(8px);\r\n    transition: opacity .18s ease, transform .18s ease;\r\n}\r\n\r\n#emby-multiwindow-toast.is-visible {\r\n    opacity: 1;\r\n    transform: translateY(0);\r\n}\r\n\r\n.emby-multiwindow-detail-button {\r\n    display: inline-flex;\r\n    align-items: center;\r\n    gap: .5em;\r\n}\r\n\r\n.emby-multiwindow-icon {\r\n    color: #52b54b;\r\n    font-size: 1.15em;\r\n}\r\n\r\n#emby-multiwindow-launcher {\r\n    position: fixed;\r\n    right: 22px;\r\n    bottom: max(22px, env(safe-area-inset-bottom));\r\n    z-index: 2147483646;\r\n    display: inline-flex;\r\n    min-height: 42px;\r\n    align-items: center;\r\n    gap: 8px;\r\n    padding: 0 16px;\r\n    border: 1px solid rgba(255, 255, 255, .2);\r\n    border-radius: 999px;\r\n    color: #fff;\r\n    background: rgba(18, 18, 18, .92);\r\n    box-shadow: 0 6px 24px rgba(0, 0, 0, .35);\r\n    font: 600 14px/1 system-ui, -apple-system, \"Segoe UI\", sans-serif;\r\n    cursor: pointer;\r\n    transition: background .16s ease, opacity .16s ease, transform .16s ease;\r\n}\r\n\r\n#emby-multiwindow-launcher[hidden] {\r\n    display: none;\r\n}\r\n\r\n#emby-multiwindow-launcher:hover {\r\n    background: rgba(35, 35, 35, .98);\r\n    transform: translateY(-1px);\r\n}\r\n\r\n#emby-multiwindow-launcher:disabled,\r\n.emby-multiwindow-detail-button:disabled {\r\n    cursor: wait;\r\n    opacity: .62;\r\n}\r\n";
+const PLAYER_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n    <title>&#8203;</title>\n    <link rel=\"stylesheet\" href=\"player.css\">\n</head>\n<body>\n    <main id=\"stage\" aria-live=\"polite\">\n        <div id=\"grid\"></div>\n        <div id=\"windowTools\">\n            <label class=\"layout-control\" id=\"layoutControl\" hidden>\n                <span>布局</span>\n                <select id=\"layoutMode\" aria-label=\"画面布局\" title=\"画面布局\">\n                    <option value=\"grid\">网格</option>\n                    <option value=\"column\">单列竖排</option>\n                </select>\n            </label>\n            <button id=\"newWindow\" type=\"button\" title=\"新建一个独立的多画面窗口\" aria-label=\"新建窗口\">\n                <span aria-hidden=\"true\">＋</span>\n            </button>\n            <button id=\"fullscreen\" type=\"button\" title=\"全屏（F / 双击画面）\" aria-label=\"全屏\" aria-pressed=\"false\">⛶</button>\n        </div>\n        <div id=\"empty\">\n            <div class=\"empty-icon\">▦</div>\n            <div>在 Emby 视频详情页或播放页点击“加入更多画面”</div>\n        </div>\n        <div id=\"toast\" role=\"status\"></div>\n    </main>\n    <script src=\"hls.js\"></script>\n    <script src=\"portraitfit.js\"></script>\n    <script src=\"player.js\"></script>\n</body>\n</html>\n";
+const PLAYER_CSS = ":root {\n    color-scheme: dark;\n    --preview-width: 280px;\n    background: #080808;\n}\n\n* {\n    box-sizing: border-box;\n}\n\nhtml,\nbody,\n#stage {\n    width: 100%;\n    height: 100%;\n    margin: 0;\n    overflow: hidden;\n}\n\nbody {\n    color: #fff;\n    background: #080808;\n    font-family: system-ui, -apple-system, \"Segoe UI\", sans-serif;\n}\n\n#stage {\n    position: relative;\n}\n\n#stage.controls-hidden {\n    cursor: none;\n}\n\n#grid {\n    display: grid;\n    width: 100%;\n    height: 100%;\n    gap: 1px;\n    padding: 0;\n}\n\n#windowTools {\n    position: fixed;\n    top: 7px;\n    right: 43px;\n    z-index: 12;\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    transition: opacity .18s ease;\n}\n\n#windowTools button {\n    display: inline-flex;\n    width: 30px;\n    height: 30px;\n    align-items: center;\n    justify-content: center;\n    gap: 5px;\n    padding: 0;\n    border: 1px solid rgba(255, 255, 255, .2);\n    border-radius: 999px;\n    color: rgba(255, 255, 255, .9);\n    background: rgba(12, 12, 12, .78);\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .28);\n    font: 18px/1 system-ui, sans-serif;\n    backdrop-filter: blur(7px);\n    cursor: pointer;\n}\n\n#windowTools button:hover {\n    border-color: rgba(117, 204, 111, .72);\n    background: rgba(24, 24, 24, .94);\n}\n\n#windowTools button:disabled {\n    opacity: .55;\n    cursor: wait;\n}\n\n#windowTools button[hidden] { display: none; }\n\n#windowTools .layout-control {\n    display: inline-flex;\n    height: 30px;\n    align-items: center;\n    gap: 4px;\n    padding: 0 7px;\n    border: 1px solid rgba(255, 255, 255, .2);\n    border-radius: 999px;\n    background: rgba(12, 12, 12, .88);\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .28);\n    font-size: 12px;\n    white-space: nowrap;\n}\n\n#windowTools .layout-control[hidden] { display: none; }\n\n#layoutMode {\n    min-width: 0;\n    height: 28px;\n    padding: 0 2px;\n    border: 0;\n    border-radius: 4px;\n    color: #fff;\n    background: #151515;\n    font: inherit;\n    cursor: pointer;\n}\n\n#layoutMode:focus-visible {\n    outline: 2px solid #75cc6f;\n    outline-offset: 1px;\n}\n\n#stage:fullscreen { background: #000; }\n\n#empty {\n    position: absolute;\n    inset: 0;\n    display: flex;\n    flex-direction: column;\n    align-items: center;\n    justify-content: center;\n    gap: 14px;\n    color: #aaa;\n    font-size: 15px;\n    text-align: center;\n}\n\n#empty[hidden] {\n    display: none;\n}\n\n.empty-icon {\n    color: #52b54b;\n    font-size: 44px;\n}\n\n.tile {\n    position: relative;\n    min-width: 0;\n    min-height: 0;\n    overflow: hidden;\n    border: 0;\n    border-radius: 0;\n    background: #000;\n}\n\n.tile video {\n    display: block;\n    width: 100%;\n    height: 100%;\n    background: #000;\n    object-fit: contain;\n}\n\n.title {\n    position: absolute;\n    top: 0;\n    right: 0;\n    left: 0;\n    z-index: 2;\n    overflow: hidden;\n    padding: 9px 116px 27px 42px;\n    background: linear-gradient(to bottom, rgba(0, 0, 0, .72), transparent);\n    font-size: 13px;\n    font-weight: 600;\n    pointer-events: none;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.drag-handle {\n    position: absolute;\n    top: 6px;\n    left: 7px;\n    z-index: 5;\n    display: grid;\n    width: 27px;\n    height: 28px;\n    padding: 0;\n    border: 0;\n    place-items: center;\n    color: rgba(255, 255, 255, .78);\n    background: transparent;\n    font-size: 18px;\n    line-height: 1;\n    cursor: grab;\n}\n\n.drag-handle:active {\n    cursor: grabbing;\n}\n\n.tile.dragging {\n    opacity: .42;\n}\n\n.tile.drop-before {\n    box-shadow: inset 3px 0 #52b54b;\n}\n\n.tile.drop-after {\n    box-shadow: inset -3px 0 #52b54b;\n}\n\n#grid[data-layout=\"column\"] .tile.drop-before {\n    box-shadow: inset 0 3px #52b54b;\n}\n\n#grid[data-layout=\"column\"] .tile.drop-after {\n    box-shadow: inset 0 -3px #52b54b;\n}\n\n.close {\n    position: absolute;\n    top: 6px;\n    right: 6px;\n    z-index: 5;\n    width: 30px;\n    height: 30px;\n    padding: 0;\n    border: 0;\n    border-radius: 50%;\n    color: #fff;\n    background: rgba(0, 0, 0, .68);\n    font-size: 20px;\n    line-height: 30px;\n    cursor: pointer;\n}\n\n.close:hover {\n    background: #c62828;\n}\n\n.status {\n    position: absolute;\n    inset: 0;\n    z-index: 3;\n    display: flex;\n    align-items: center;\n    justify-content: center;\n    padding: 20px;\n    color: #fff;\n    background: rgba(0, 0, 0, .62);\n    font-size: 14px;\n    text-align: center;\n    cursor: pointer;\n}\n\n.status[hidden] {\n    display: none;\n}\n\n.controls {\n    position: absolute;\n    right: 0;\n    bottom: 0;\n    left: 0;\n    z-index: 4;\n    display: grid;\n    grid-template-areas:\n        \"segments\"\n        \"seek\"\n        \"transport\";\n    grid-template-rows: auto 18px 30px;\n    gap: 5px;\n    padding: 30px 10px 8px;\n    background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, .9));\n}\n\n.segments {\n    grid-area: segments;\n    display: flex;\n    min-width: 0;\n    justify-content: center;\n}\n\n.segments {\n    position: relative;\n}\n\n.segments::before {\n    position: absolute;\n    top: 50%;\n    left: max(7px, calc(50% - 174px));\n    z-index: 1;\n    color: #75cc6f;\n    content: \"↻\";\n    font-size: 14px;\n    pointer-events: none;\n    transform: translateY(-52%);\n}\n\n.segments::after {\n    position: absolute;\n    top: 50%;\n    right: max(8px, calc(50% - 174px));\n    border-top: 5px solid rgba(255, 255, 255, .72);\n    border-right: 4px solid transparent;\n    border-left: 4px solid transparent;\n    content: \"\";\n    pointer-events: none;\n    transform: translateY(-30%);\n}\n\n.segments select {\n    appearance: none;\n    width: min(100%, 360px);\n    min-width: 0;\n    height: 29px;\n    padding: 0 29px 0 29px;\n    border: 1px solid rgba(255, 255, 255, .18);\n    border-radius: 999px;\n    color: rgba(255, 255, 255, .94);\n    background: linear-gradient(180deg, rgba(40, 40, 40, .9), rgba(17, 17, 17, .9));\n    box-shadow: inset 0 1px rgba(255, 255, 255, .06), 0 2px 8px rgba(0, 0, 0, .2);\n    font: 12px system-ui, sans-serif;\n    cursor: pointer;\n}\n\n.segments select:hover,\n.segments select:focus {\n    border-color: rgba(117, 204, 111, .58);\n    outline: none;\n}\n\n.segments select option {\n    color: #171717;\n    background: #f4f4f4;\n}\n\n.segments select option:checked {\n    color: #fff;\n    background: #397f35;\n}\n\n.segments select option:disabled {\n    color: #666;\n    background: #e7e7e7;\n}\n\n.segments select:disabled {\n    color: rgba(255, 255, 255, .5);\n    cursor: default;\n    opacity: .72;\n}\n\n.seek {\n    position: relative;\n    grid-area: seek;\n    height: 18px;\n}\n\n.seek > input {\n    width: 100%;\n    height: 18px;\n    margin: 0;\n    accent-color: #52b54b;\n    cursor: pointer;\n}\n\n.preview {\n    position: absolute;\n    bottom: 58px;\n    width: var(--preview-width);\n    min-height: 34px;\n    overflow: hidden;\n    border-radius: 6px;\n    color: #fff;\n    background: #111;\n    box-shadow: 0 4px 16px rgba(0, 0, 0, .68);\n    pointer-events: none;\n    transform: translateX(-50%);\n}\n\n.preview.no-image {\n    min-height: 0;\n    border: 1px solid rgba(255, 255, 255, .2);\n    border-radius: 999px;\n    background: rgba(12, 12, 12, .94);\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .52);\n}\n\n.preview[hidden],\n.preview-image[hidden] {\n    display: none;\n}\n\n.preview-image {\n    width: 100%;\n    aspect-ratio: 16 / 9;\n    background: #000 center / contain no-repeat;\n}\n\n.preview-text {\n    overflow: hidden;\n    padding: 5px 8px;\n    font-size: 12px;\n    text-align: center;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.preview.no-image .preview-text {\n    padding: 6px 11px;\n    color: rgba(255, 255, 255, .94);\n    font-size: 11px;\n    font-variant-numeric: tabular-nums;\n    letter-spacing: .02em;\n}\n\n.transport {\n    grid-area: transport;\n    display: flex;\n    min-width: 0;\n    height: 30px;\n    align-items: center;\n    gap: 8px;\n}\n\n.play {\n    flex: none;\n    width: 34px;\n    height: 30px;\n    padding: 0;\n    border: 0;\n    border-radius: 5px;\n    color: #fff;\n    background: rgba(255, 255, 255, .15);\n    font-size: 16px;\n    cursor: pointer;\n}\n\n.volume {\n    display: flex;\n    width: min(34%, 150px);\n    min-width: 76px;\n    align-items: center;\n    gap: 5px;\n}\n\n.volume input {\n    width: 100%;\n    min-width: 0;\n    accent-color: #52b54b;\n}\n\n.time {\n    margin-left: auto;\n    font-size: 11px;\n    white-space: nowrap;\n}\n\n.title,\n.close,\n.status,\n.controls {\n    transition: opacity .18s ease;\n}\n\n.controls-hidden .title,\n.controls-hidden .close,\n.controls-hidden .drag-handle,\n.controls-hidden #windowTools,\n.controls-hidden .status[data-phase=\"clip-cache\"],\n.controls-hidden .status[data-phase=\"memory-ready\"],\n.controls-hidden .controls {\n    opacity: 0;\n    pointer-events: none;\n}\n\n.controls-hidden #windowTools:focus-within {\n    opacity: 1;\n    pointer-events: auto;\n}\n\n#toast {\n    position: fixed;\n    right: 18px;\n    bottom: 18px;\n    z-index: 20;\n    max-width: min(390px, calc(100vw - 36px));\n    padding: 10px 13px;\n    border: 1px solid rgba(255, 255, 255, .16);\n    border-radius: 7px;\n    color: #fff;\n    background: rgba(20, 20, 20, .95);\n    box-shadow: 0 7px 24px rgba(0, 0, 0, .45);\n    font-size: 13px;\n    opacity: 0;\n    pointer-events: none;\n    transform: translateY(7px);\n    transition: opacity .18s ease, transform .18s ease;\n}\n\n#toast.visible {\n    opacity: 1;\n    transform: translateY(0);\n}\n\n@media (max-width: 620px) {\n    #windowTools {\n        top: 41px;\n    }\n\n    #stage.has-layout-control #windowTools {\n        top: 7px;\n    }\n\n    #stage.has-layout-control #grid {\n        padding-top: 44px;\n    }\n}\n\n@media (max-height: 520px) {\n    .controls {\n        grid-template-areas: \"seek seek\" \"segments transport\";\n        grid-template-columns: minmax(130px, .8fr) minmax(210px, 1.2fr);\n        grid-template-rows: 18px 30px;\n    }\n\n    .segments select {\n        width: 100%;\n    }\n\n    .preview {\n        bottom: 24px;\n    }\n}\n";
+const OPTIONS_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n    <title>Emby 多画面设置</title>\n    <link rel=\"stylesheet\" href=\"options.css\">\n</head>\n<body>\n    <main>\n        <header>\n            <div class=\"mark\">▦</div>\n            <div>\n                <h1>Emby 多画面设置</h1>\n                <p>设置会自动应用到已打开的多画面窗口。</p>\n            </div>\n        </header>\n\n        <section>\n            <h2>适配的网址</h2>\n            <p class=\"explain site-help\">\n                只有列表中的 HTTP/HTTPS 地址会加载 Emby 多画面功能。省略端口表示允许该主机的任意端口。\n            </p>\n            <div class=\"site-editor\">\n                <input id=\"siteInput\" type=\"text\"\n                    placeholder=\"例如：http://192.168.8.8:8096\"\n                    aria-label=\"Emby 服务器网址\">\n                <button id=\"addSite\" type=\"button\">添加网址</button>\n            </div>\n            <div id=\"siteError\" role=\"alert\"></div>\n            <ul id=\"siteList\" aria-label=\"已适配的网址\"></ul>\n            <p class=\"site-note\">支持示例：<code>https://emby.example.com</code>、<code>https://*.example.com</code>。修改后请刷新 Emby 页面。</p>\n        </section>\n\n        <section>\n            <div class=\"setting-head\">\n                <label for=\"previewWidth\">进度预览窗口宽度</label>\n                <output id=\"previewWidthValue\" for=\"previewWidth\">280 px</output>\n            </div>\n            <input id=\"previewWidth\" type=\"range\" min=\"180\" max=\"520\" step=\"10\" value=\"280\">\n            <div class=\"scale\"><span>180 px</span><span>520 px</span></div>\n            <div id=\"previewSample\">\n                <div class=\"sample-image\">预览画面</div>\n                <div class=\"sample-time\">章节名称 · 12:34</div>\n            </div>\n        </section>\n\n        <section>\n            <div class=\"setting-head\">\n                <label for=\"controlsIdleSeconds\">控件自动隐藏延迟</label>\n                <output id=\"controlsIdleSecondsValue\"\n                    for=\"controlsIdleSeconds\">2.5 秒</output>\n            </div>\n            <input id=\"controlsIdleSeconds\" type=\"range\"\n                min=\"0.5\" max=\"30\" step=\"0.5\" value=\"2.5\">\n            <div class=\"scale\"><span>0.5 秒</span><span>30 秒</span></div>\n            <p class=\"site-note\">\n                鼠标、键盘停止操作后，标题、播放控件和缓存进度提示会在设定时间后一起隐藏。\n            </p>\n        </section>\n\n        <section>\n            <h2>循环片段缓存</h2>\n            <p class=\"explain cache-help\">\n                普通播放始终优先直连，不会写入扩展缓存。选择循环片段后才会完整预取对应 HLS 分片，完成后停止服务器转码并从内存循环；关闭画面后立即释放该路缓存。\n            </p>\n            <div class=\"cache-setting\">\n                <label for=\"mediaCacheMode\">片段缓存方式</label>\n                <select id=\"mediaCacheMode\">\n                    <option value=\"memory\">每路内存缓存</option>\n                    <option value=\"off\">关闭缓存，在线循环</option>\n                </select>\n            </div>\n            <div id=\"cacheLimitRow\">\n                <div class=\"setting-head\">\n                    <label for=\"mediaCacheLimitMb\">每路最大缓存</label>\n                    <output id=\"mediaCacheLimitValue\" for=\"mediaCacheLimitMb\">4 GB</output>\n                </div>\n                <input id=\"mediaCacheLimitMb\" type=\"range\"\n                    min=\"256\" max=\"16384\" step=\"256\" value=\"4096\">\n                <div class=\"scale\"><span>256 MB</span><span>16 GB</span></div>\n            </div>\n            <p class=\"site-note\">\n                容量上限只用于片段完整预取。关闭片段缓存后，选中的片段仍会循环，但会继续读取服务器。直连 MP4 的 HTTP 缓存仍由 Chrome 和 Emby 的 Range 策略控制。\n            </p>\n        </section>\n\n        <section>\n            <h2>多画面窗口</h2>\n            <p class=\"explain\">窗口大小会在拖动后自动记忆。重置后，下次新建窗口使用 1100 × 720。</p>\n            <button id=\"resetWindow\" type=\"button\">恢复默认窗口大小</button>\n        </section>\n\n        <div id=\"saved\" role=\"status\">设置已保存</div>\n    </main>\n    <script src=\"options.js\"></script>\n</body>\n</html>\n";
+const OPTIONS_CSS = ":root {\n    color-scheme: dark;\n    background: #111;\n}\n\n* {\n    box-sizing: border-box;\n}\n\nbody {\n    min-width: 520px;\n    margin: 0;\n    color: #eee;\n    background: #111;\n    font-family: system-ui, -apple-system, \"Segoe UI\", sans-serif;\n}\n\nmain {\n    width: min(720px, calc(100vw - 32px));\n    margin: 36px auto;\n}\n\nheader {\n    display: flex;\n    align-items: center;\n    gap: 16px;\n    margin-bottom: 26px;\n}\n\n.mark {\n    color: #52b54b;\n    font-size: 44px;\n}\n\nh1,\nh2,\np {\n    margin: 0;\n}\n\nh1 {\n    font-size: 25px;\n}\n\nh2 {\n    margin-bottom: 9px;\n    font-size: 17px;\n}\n\nheader p,\n.explain {\n    margin-top: 5px;\n    color: #aaa;\n    font-size: 13px;\n}\n\nsection {\n    margin-bottom: 18px;\n    padding: 20px;\n    border: 1px solid #333;\n    border-radius: 10px;\n    background: #1a1a1a;\n}\n\n.site-help {\n    margin-bottom: 13px;\n}\n\n.site-editor {\n    display: flex;\n    align-items: stretch;\n    gap: 8px;\n}\n\n.site-editor input {\n    min-width: 0;\n    flex: 1;\n    padding: 9px 11px;\n    border: 1px solid #444;\n    border-radius: 6px;\n    color: #fff;\n    background: #111;\n    font: 13px system-ui, sans-serif;\n}\n\n.site-editor input:focus {\n    border-color: #62ba5d;\n    outline: none;\n    box-shadow: 0 0 0 2px rgba(82, 181, 75, .18);\n}\n\n.site-editor button {\n    margin-top: 0;\n}\n\n#siteError {\n    min-height: 19px;\n    padding-top: 5px;\n    color: #ff8b8b;\n    font-size: 12px;\n}\n\n#siteList {\n    display: grid;\n    gap: 7px;\n    margin: 5px 0 0;\n    padding: 0;\n    list-style: none;\n}\n\n#siteList li {\n    display: flex;\n    min-width: 0;\n    align-items: center;\n    gap: 10px;\n    padding: 8px 9px 8px 11px;\n    border: 1px solid #333;\n    border-radius: 7px;\n    background: #141414;\n}\n\n#siteList code {\n    overflow: hidden;\n    flex: 1;\n    color: #d7d7d7;\n    font-size: 12px;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n#siteList button {\n    margin: 0;\n    padding: 4px 9px;\n    border-color: #493838;\n    color: #ffb0b0;\n    font-size: 12px;\n}\n\n.site-note {\n    margin-top: 11px;\n    color: #888;\n    font-size: 12px;\n}\n\n.site-note code {\n    color: #aaa;\n}\n\n.cache-help {\n    margin-bottom: 15px;\n}\n\n.cache-setting {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 16px;\n    margin-bottom: 18px;\n}\n\n.cache-setting label {\n    font-weight: 600;\n}\n\n.cache-setting select {\n    min-width: 180px;\n    padding: 8px 30px 8px 10px;\n    border: 1px solid #444;\n    border-radius: 6px;\n    color: #eee;\n    background: #222;\n}\n\n#cacheLimitRow.is-disabled {\n    opacity: .42;\n}\n\n#mediaCacheLimitMb {\n    width: 100%;\n    accent-color: #52b54b;\n}\n\n.setting-head {\n    display: flex;\n    justify-content: space-between;\n    margin-bottom: 14px;\n}\n\n.setting-head label {\n    font-weight: 600;\n}\n\noutput {\n    color: #75cc6f;\n    font-variant-numeric: tabular-nums;\n}\n\n#previewWidth,\n#controlsIdleSeconds {\n    width: 100%;\n    accent-color: #52b54b;\n}\n\n.scale {\n    display: flex;\n    justify-content: space-between;\n    color: #888;\n    font-size: 11px;\n}\n\n#previewSample {\n    width: 280px;\n    max-width: 100%;\n    margin: 22px auto 0;\n    overflow: hidden;\n    border-radius: 7px;\n    background: #0b0b0b;\n    box-shadow: 0 5px 20px rgba(0, 0, 0, .45);\n}\n\n.sample-image {\n    display: flex;\n    aspect-ratio: 16 / 9;\n    align-items: center;\n    justify-content: center;\n    color: #777;\n    background: linear-gradient(135deg, #151515, #292929);\n}\n\n.sample-time {\n    padding: 6px 8px;\n    font-size: 12px;\n    text-align: center;\n}\n\nbutton {\n    margin-top: 15px;\n    padding: 8px 14px;\n    border: 1px solid #4a4a4a;\n    border-radius: 6px;\n    color: #fff;\n    background: #2a2a2a;\n    cursor: pointer;\n}\n\nbutton:hover {\n    background: #343434;\n}\n\n#saved {\n    position: fixed;\n    right: 22px;\n    bottom: 20px;\n    padding: 9px 12px;\n    border-radius: 6px;\n    color: #fff;\n    background: #2d7d2a;\n    opacity: 0;\n    transform: translateY(7px);\n    transition: opacity .18s ease, transform .18s ease;\n}\n\n#saved.visible {\n    opacity: 1;\n    transform: translateY(0);\n}\n";
+const ENTRY_CSS = "#emby-multiwindow-toast {\n    position: fixed;\n    right: max(22px, env(safe-area-inset-right));\n    bottom: max(22px, env(safe-area-inset-bottom));\n    z-index: 2147483647;\n    max-width: min(380px, calc(100vw - 44px));\n    padding: 11px 14px;\n    border: 1px solid rgba(255, 255, 255, .16);\n    border-radius: 8px;\n    color: #fff;\n    background: rgba(16, 16, 16, .96);\n    box-shadow: 0 8px 30px rgba(0, 0, 0, .42);\n    font: 14px/1.45 system-ui, -apple-system, \"Segoe UI\", sans-serif;\n    opacity: 0;\n    pointer-events: none;\n    transform: translateY(8px);\n    transition: opacity .18s ease, transform .18s ease;\n}\n\n#emby-multiwindow-toast.is-visible {\n    opacity: 1;\n    transform: translateY(0);\n}\n\n.emby-multiwindow-detail-button {\n    display: inline-flex;\n    align-items: center;\n    gap: .5em;\n}\n\n.emby-multiwindow-icon {\n    color: #52b54b;\n    font-size: 1.15em;\n}\n\n#emby-multiwindow-launcher {\n    position: fixed;\n    right: max(22px, env(safe-area-inset-right));\n    bottom: max(22px, env(safe-area-inset-bottom));\n    z-index: 2147483646;\n    display: inline-flex;\n    min-height: 42px;\n    align-items: center;\n    gap: 8px;\n    padding: 0 16px;\n    border: 1px solid rgba(255, 255, 255, .2);\n    border-radius: 999px;\n    color: #fff;\n    background: rgba(18, 18, 18, .92);\n    box-shadow: 0 6px 24px rgba(0, 0, 0, .35);\n    font: 600 14px/1 system-ui, -apple-system, \"Segoe UI\", sans-serif;\n    cursor: pointer;\n    transition: background .16s ease, opacity .16s ease, transform .16s ease;\n}\n\n#emby-multiwindow-launcher[hidden] {\n    display: none;\n}\n\n#emby-multiwindow-launcher:hover {\n    background: rgba(35, 35, 35, .98);\n    transform: translateY(-1px);\n}\n\n#emby-multiwindow-launcher:disabled,\n.emby-multiwindow-detail-button:disabled {\n    cursor: wait;\n    opacity: .62;\n}\n";
 const Hls = globalThis.Hls || unsafeWindow.Hls;
 function runPortraitFit() {
 (function () {
@@ -801,9 +803,14 @@ function runPortraitFit() {
 
 }
 function runPlayer() {
-(function () {
+(function (web, chrome) {
     'use strict';
 
+    // Keep the extension API local. Chrome on mobile may expose window.chrome
+    // without any extension APIs, and the userscript supplies its own shim.
+    if (web) {
+        chrome = window.EmbyMultiWindowPlatform;
+    }
     var MAX_SLOTS = 4;
     var PROGRESS_INTERVAL_MS = 10000;
     var DEFAULT_CONTROLS_IDLE_MS = 2500;
@@ -820,8 +827,8 @@ function runPlayer() {
     var DIAGNOSTIC_RETRY_MS = 5000;
     var DIAGNOSTIC_MAX_QUEUE = 1000;
     var PENDING_PREFIX = 'embyMultiWindow.pending.';
-    var DEFAULT_MEDIA_CACHE_LIMIT_MB = 4096;
-    var MIN_MEDIA_CACHE_LIMIT_MB = 256;
+    var DEFAULT_MEDIA_CACHE_LIMIT_MB = web ? 128 : 4096;
+    var MIN_MEDIA_CACHE_LIMIT_MB = web ? 32 : 256;
     var MAX_MEDIA_CACHE_LIMIT_MB = 16384;
     var MEDIA_CACHE_LIMIT_VERSION = 2;
     var stage = document.getElementById('stage');
@@ -833,7 +840,7 @@ function runPlayer() {
     var layoutControl = document.getElementById('layoutControl');
     var layoutMode = document.getElementById('layoutMode');
     var slots = new Map();
-    var playerWindowIdPromise = chrome.windows.getCurrent().then(function (windowInfo) {
+    var playerWindowIdPromise = !web && chrome.windows.getCurrent().then(function (windowInfo) {
         return windowInfo.id;
     });
     var dragState = null;
@@ -981,6 +988,8 @@ function runPlayer() {
     }
 
     function diagnosticLog(eventName, data, level) {
+        // The desktop diagnostic collector belongs to the extension only.
+        if (web) { return; }
         diagnosticQueue.push({
             timestamp: new Date().toISOString(),
             sessionId: diagnosticSessionId,
@@ -999,6 +1008,7 @@ function runPlayer() {
     }
 
     function diagnosticHlsEvent(slot, eventName, data, level) {
+        if (web) { return; }
         var stats = data && data.stats;
         diagnosticLog(eventName, {
             fragment: diagnosticFragment(data && data.frag),
@@ -1100,7 +1110,7 @@ function runPlayer() {
         }
     }
     diagnosticLog('player-start', {
-        extensionVersion: chrome.runtime.getManifest ?
+        extensionVersion: !web && chrome.runtime.getManifest ?
             chrome.runtime.getManifest().version : '',
         hlsVersion: Hls && Hls.version || '',
         userAgent: navigator.userAgent
@@ -1575,7 +1585,7 @@ function runPlayer() {
         });
     }
 
-    if (new URLSearchParams(location.search).has('cacheTest')) {
+    if (new URLSearchParams(location.search).has('cacheTest') && !web) {
         window.__embyMultiWindowCacheTest = {
             createLoaderClass: createMemoryLoaderClass,
             release: releaseMediaCache,
@@ -1724,15 +1734,48 @@ function runPlayer() {
     function updateGrid() {
         var count = slots.size;
         empty.hidden = count > 0;
-        layoutControl.hidden = count < 2;
-        layoutMode.value = settings.playerLayout;
-        stage.classList.toggle('has-layout-control', count >= 2);
-        grid.setAttribute('data-layout', settings.playerLayout);
+        if (layoutControl && layoutMode) {
+            layoutControl.hidden = count < 2;
+            layoutMode.value = settings.playerLayout;
+            stage.classList.toggle('has-layout-control', count >= 2);
+            grid.setAttribute('data-layout', settings.playerLayout);
+        }
         var columns = settings.playerLayout === 'column' || count <= 1 ? 1 : 2;
+        if (web && count > 1 && window.innerHeight > window.innerWidth) {
+            // A tall phone can fit four landscape videos in a single column.
+            // Compare the visible area after object-fit:contain, keeping enough
+            // space for the per-tile controls on short screens.
+            var width = grid.clientWidth || window.innerWidth;
+            var height = grid.clientHeight || window.innerHeight;
+            function visibleArea(cols) {
+                var cellWidth = width / cols;
+                var cellHeight = height / Math.ceil(count / cols);
+                var total = 0;
+                slots.forEach(function (slot) {
+                    var ratio = slot.video.videoWidth / slot.video.videoHeight ||
+                        slot.item.Width / slot.item.Height || 16 / 9;
+                    total += Math.min(cellWidth, cellHeight * ratio) * Math.min(cellHeight, cellWidth / ratio);
+                });
+                return total;
+            }
+            if (height / count >= 157 && visibleArea(1) >= visibleArea(2)) { columns = 1; }
+        }
+        if (web) { grid.dataset.columns = String(columns); }
         var rows = Math.max(1, Math.ceil(count / columns));
         grid.style.gridTemplateColumns = 'repeat(' + columns + ', minmax(0, 1fr))';
         grid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
-        document.title = '\u200b';
+        if (!web) { document.title = '\u200b'; }
+    }
+
+    function notifyPlayerChange() {
+        if (web) {
+            revealControls();
+            window.dispatchEvent(new Event('multiwindowchange'));
+        }
+    }
+
+    function canCache() {
+        return !!(Hls && Hls.isSupported());
     }
 
     function clearDragState() {
@@ -1742,12 +1785,59 @@ function runPlayer() {
         dragState = null;
     }
 
+    function moveTile(tile, before) {
+        // Preserve a playing video when the browser implements atomic DOM moves.
+        if (web && grid.moveBefore) {
+            grid.moveBefore(tile, before);
+        } else {
+            grid.insertBefore(tile, before);
+        }
+        notifyPlayerChange();
+    }
+
+    function markDropTarget(target) {
+        grid.querySelectorAll('.drop-before,.drop-after').forEach(function (element) {
+            element.classList.remove('drop-before', 'drop-after');
+        });
+        dragState.target = target === dragState.tile ? null : target;
+        if (dragState.target) {
+            var tiles = Array.from(grid.querySelectorAll('.tile'));
+            // Dragging the first of two videos over the second should swap them.
+            dragState.after = tiles.indexOf(dragState.tile) < tiles.indexOf(target);
+            target.classList.add(dragState.after ? 'drop-after' : 'drop-before');
+        }
+    }
+
+    function bindTouchSort(handle, tile) {
+        // Safari does not always dispatch dragover on another <video>. Capture
+        // pointer events on the handle and hit-test the tile underneath.
+        handle.style.touchAction = 'none';
+        handle.addEventListener('pointerdown', function (event) {
+            if (!event.isPrimary || event.button !== 0 || dragState || slots.size < 2) { return; }
+            handle.setPointerCapture(event.pointerId);
+            dragState = {tile: tile, pointerId: event.pointerId};
+            tile.classList.add('dragging');
+        });
+        handle.addEventListener('pointermove', function (event) {
+            if (!dragState || event.pointerId !== dragState.pointerId) { return; }
+            var element = document.elementFromPoint(event.clientX, event.clientY);
+            var target = element && element.closest('#grid > .tile');
+            if (target !== dragState.target) { markDropTarget(target); }
+        });
+        handle.addEventListener('pointerup', function (event) {
+            if (dragState && event.pointerId === dragState.pointerId) { commitDragState(); }
+        });
+        handle.addEventListener('lostpointercapture', function (event) {
+            if (dragState && event.pointerId === dragState.pointerId) { clearDragState(); }
+        });
+    }
+
     function commitDragState() {
         if (!dragState || !dragState.target || dragState.tile === dragState.target) {
             clearDragState();
             return false;
         }
-        grid.insertBefore(
+        moveTile(
             dragState.tile,
             dragState.after ? dragState.target.nextSibling : dragState.target
         );
@@ -1763,12 +1853,22 @@ function runPlayer() {
         if (index < 0 || nextIndex < 0 || nextIndex >= tiles.length) {
             return;
         }
-        if (direction < 0) {
-            grid.insertBefore(tile, tiles[nextIndex]);
-        } else {
-            grid.insertBefore(tile, tiles[nextIndex].nextSibling);
-        }
+        moveTile(tile, direction < 0 ? tiles[nextIndex] : tiles[nextIndex].nextSibling);
         showToast('已调整画面顺序');
+    }
+
+    function destroyHls(slot) {
+        if (slot.cancelHlsAttach) {
+            slot.cancelHlsAttach();
+            slot.cancelHlsAttach = null;
+        }
+        if (slot.hls) {
+            try {
+                slot.hls.destroy();
+            } catch (error) {}
+            slot.hls = null;
+            slot.hlsMemoryLoaderEnabled = false;
+        }
     }
 
     function destroyMedia(slot) {
@@ -1780,13 +1880,7 @@ function runPlayer() {
         cancelSegmentBoundaryMonitor(slot);
         cancelLoopSeek(slot);
         cancelClipCache(slot, false);
-        if (slot.hls) {
-            try {
-                slot.hls.destroy();
-            } catch (error) {}
-            slot.hls = null;
-            slot.hlsMemoryLoaderEnabled = false;
-        }
+        destroyHls(slot);
         releaseMediaCache(slot);
         try {
             slot.video.pause();
@@ -1808,7 +1902,8 @@ function runPlayer() {
     function shouldUseHlsJs(slot, stream) {
         return isHlsStream(stream) &&
             (slot.mediaCacheEnabled ||
-                !slot.video.canPlayType('application/vnd.apple.mpegurl'));
+                !(slot.video.canPlayType('application/vnd.apple.mpegurl') ||
+                    (web && slot.video.canPlayType('application/x-mpegURL'))));
     }
 
     function detachStream(slot, releaseCache, preserveClipCache) {
@@ -1819,13 +1914,7 @@ function runPlayer() {
         clearTimeout(slot.waitingTimer);
         clearTimeout(slot.statusHideTimer);
         cancelLoopSeek(slot);
-        if (slot.hls) {
-            try {
-                slot.hls.destroy();
-            } catch (error) {}
-            slot.hls = null;
-            slot.hlsMemoryLoaderEnabled = false;
-        }
+        destroyHls(slot);
         if (releaseCache) {
             releaseMediaCache(slot);
         }
@@ -1873,7 +1962,7 @@ function runPlayer() {
             targetStream,
             resumeMs / 1000
         ).then(function () {
-            if (wasPaused) {
+            if (wasPaused && !web) {
                 slot.video.pause();
             }
             slot.switchingStream = false;
@@ -1884,8 +1973,8 @@ function runPlayer() {
             return true;
         }).catch(function (error) {
             slot.switchingStream = false;
-            slot.status.hidden = false;
-            slot.status.textContent = error.message || '切换播放方式失败';
+            setPlaybackStatus(slot, isHlsStream(targetStream) ? 'hls-fatal' : 'media-error',
+                (error.message || '切换播放方式失败') + (web ? '，轻触重试' : ''));
             throw error;
         });
     }
@@ -1901,7 +1990,7 @@ function runPlayer() {
         return switchSlotStream(
             slot,
             fallbackStream,
-            '原始视频无法正常解码，正在切换兼容缓存播放…',
+            '原始视频无法正常解码，正在切换兼容播放…',
             true
         );
     }
@@ -1926,7 +2015,8 @@ function runPlayer() {
             var advanced = (slot.video.currentTime || 0) - startTime > 1;
             var currentFrames = slot.video.getVideoPlaybackQuality ?
                 slot.video.getVideoPlaybackQuality().totalVideoFrames || 0 : 0;
-            var hasVideoFrame = renderedFrame || currentFrames > startFrames;
+            var hasVideoFrame = renderedFrame || currentFrames > startFrames ||
+                (web && !slot.video.requestVideoFrameCallback && !slot.video.getVideoPlaybackQuality);
             if (advanced && (slot.video.videoWidth === 0 || !hasVideoFrame)) {
                 switchToFallback(slot, 'audio advanced without decoded video frames')
                     .catch(function () {});
@@ -1934,16 +2024,20 @@ function runPlayer() {
         }, 3500);
     }
 
-    function removeSlot(id) {
+    function removeSlot(id, keepalive) {
         var slot = slots.get(id);
         if (!slot) {
             return;
         }
-        reportStopped(slot);
+        if (dragState && (dragState.tile === slot.tile || dragState.target === slot.tile)) {
+            clearDragState();
+        }
+        reportStopped(slot, keepalive);
         slots.delete(id);
         destroyMedia(slot);
         slot.tile.remove();
         updateGrid();
+        notifyPlayerChange();
     }
 
     function populateSegments(slot) {
@@ -2019,7 +2113,7 @@ function runPlayer() {
         var abandonedStream = slot.clipCacheStream;
         slot.clipCacheStream = null;
         if (abandonedStream && !streamMatches(slot.stream, abandonedStream)) {
-            stopActiveEncoding(slot, abandonedStream).catch(function () {});
+            stopActiveEncoding(slot, abandonedStream, web && slot.stopped).catch(function () {});
         }
         slot.clipCacheLoading = false;
         slot.clipCacheReady = false;
@@ -2182,6 +2276,9 @@ function runPlayer() {
         cancelClipCache(slot, false);
         releaseMediaCache(slot);
         setSegmentCacheLabel(slot, '在线', '已切换到在线播放');
+        if (web && Number.isFinite(positionMs) && streamMatches(slot.stream, target)) {
+            seekExact(slot.video, positionMs);
+        }
         return switchSlotStream(slot, target, reason, false, resumeMs);
     }
 
@@ -2386,6 +2483,7 @@ function runPlayer() {
             {
                 method: 'GET',
                 cache: 'no-store',
+                mode: web ? 'same-origin' : 'cors',
                 credentials: 'omit',
                 signal: signal
             }
@@ -2489,6 +2587,9 @@ function runPlayer() {
         cacheStream = cacheStream || slot.clipCacheStream || slot.cacheStream;
         var parsed = new URL(fragmentUrl, cacheStream.url);
         var source = new URL(cacheStream.url);
+        if (web && (parsed.origin !== location.origin || source.origin !== location.origin)) {
+            throw new Error('片段资源不在当前 Emby 服务器上，已保留在线播放。');
+        }
         ['api_key', 'DeviceId', 'MediaSourceId', 'PlaySessionId'].forEach(function (name) {
             if (!parsed.searchParams.has(name) && source.searchParams.has(name)) {
                 parsed.searchParams.set(name, source.searchParams.get(name));
@@ -2557,6 +2658,7 @@ function runPlayer() {
                         method: 'GET',
                         headers: headers,
                         cache: 'no-store',
+                        mode: web ? 'same-origin' : 'cors',
                         credentials: 'omit',
                         signal: signal
                     }
@@ -3083,10 +3185,14 @@ function runPlayer() {
                 stopEncodingWarning: stopEncodingWarning,
                 state: diagnosticSlotState(slot)
             });
-            showTransientPlaybackStatus(slot, 'memory-ready', '内存片段已就绪 · ' +
-                formatBytes(slot.clipCacheBytes) +
-                ' · 保护 ' + Math.round(cachedWindow.guardSeconds) + ' 秒' +
-                (stopEncodingWarning ? ' · 转码停止请求失败' : ''), 1800);
+            if (web && slot.video.paused) {
+                setPlaybackStatus(slot, 'tap-to-play', '片段已缓冲，轻触画面播放');
+            } else {
+                showTransientPlaybackStatus(slot, 'memory-ready', '内存片段已就绪 · ' +
+                    formatBytes(slot.clipCacheBytes) +
+                    ' · 保护 ' + Math.round(cachedWindow.guardSeconds) + ' 秒' +
+                    (stopEncodingWarning ? ' · 转码停止请求失败' : ''), 1800);
+            }
             setSegmentCacheLabel(
                 slot,
                 '✓ 内存',
@@ -3132,12 +3238,16 @@ function runPlayer() {
                 '⚠ 在线',
                 cacheStage + '失败：' + (error.message || error)
             );
-            setPlaybackStatus(
-                slot,
-                'cache-failed',
-                '片段缓存失败（' + cacheStage + '）：' +
-                    (error.message || error)
-            );
+            if (web && !slot.video.paused) {
+                showTransientPlaybackStatus(slot, 'cache-failed', '未能缓存，继续在线循环');
+            } else {
+                setPlaybackStatus(
+                    slot,
+                    'cache-failed',
+                    '片段缓存失败（' + cacheStage + '）：' +
+                        (error.message || error)
+                );
+            }
             showToast('片段缓存失败（' + cacheStage + '）：' +
                 (error.message || error), 10000);
         }
@@ -3208,6 +3318,86 @@ function runPlayer() {
         slot.preview.hidden = false;
     }
 
+    function resumeFinishedSlot(slot) {
+        // Seeking after the end clears video.ended, so check membership instead.
+        if (web && slot.stopped && slots.get(slot.id) === slot) {
+            slot.stopped = false;
+            slot.startReported = false;
+            startProgressTimer(slot);
+            startSegmentBoundaryMonitor(slot);
+        }
+    }
+
+    function requestUserPlayback(slot) {
+        resumeFinishedSlot(slot);
+        if (web && !slot.stopped && !slot.switchingStream &&
+            (slot.video.error || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'network-stalled')) {
+            var resumeMs = slot.activeSegment ? slot.activeSegment.startMs : slot.video.currentTime * 1000;
+            cancelLoopSeek(slot);
+            setPlaybackStatus(slot, 'reconnecting', '正在重新连接…');
+            if (isHlsStream(slot.stream)) {
+                // Do not try to resume a failed or expired transcode.
+                restoreOnlinePlayback(slot, '正在重新连接…', resumeMs).catch(function () {
+                    setPlaybackStatus(slot, 'hls-fatal', '重新连接失败，轻触画面重试');
+                });
+                return;
+            }
+            // A native WebKit video may be back in HAVE_NOTHING after a stalled
+            // seek. Restore its position only after the new metadata arrives.
+            attachStream(slot, slot.stream, resumeMs / 1000);
+            return;
+        }
+        if (!web || !slot.stopped) {
+            slot.video.play().catch(function (error) {
+                if (!web || slot.stopped || error.name === 'AbortError') { return; }
+                setPlaybackStatus(slot, 'tap-to-play', error.name === 'NotAllowedError' ?
+                    '轻触画面播放' : '暂时无法播放，轻触画面重试');
+            });
+        }
+    }
+
+    function addWebAudioControls(video, volume, slider) {
+        // iOS can leave volume fixed at 1, while muted is still user-controllable.
+        try {
+            video.volume = 0.5;
+            volume.hidden = video.volume !== 0.5;
+            video.volume = 1;
+        } catch (error) { volume.hidden = true; }
+        var mute = document.createElement('button');
+        mute.type = 'button';
+        mute.className = 'mute';
+        var icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('width', '18');
+        icon.setAttribute('height', '18');
+        icon.setAttribute('fill', 'none');
+        icon.setAttribute('stroke', 'currentColor');
+        icon.setAttribute('stroke-width', '2');
+        icon.setAttribute('stroke-linecap', 'round');
+        icon.setAttribute('stroke-linejoin', 'round');
+        icon.setAttribute('aria-hidden', 'true');
+        var path = document.createElementNS(icon.namespaceURI, 'path');
+        icon.appendChild(path);
+        mute.appendChild(icon);
+        volume.before(mute);
+        function updateAudio() {
+            mute.title = video.muted ? '打开声音' : '静音';
+            mute.setAttribute('aria-label', mute.title);
+            mute.setAttribute('aria-pressed', String(video.muted));
+            path.setAttribute('d', 'M11 4 5 9H2V15H5L11 20Z ' +
+                (video.muted ? 'M16 9l6 6M22 9l-6 6' : 'M15 8q4 4 0 8M18 5q7 7 0 14'));
+            slider.value = String(video.volume);
+        }
+        mute.addEventListener('click', function () {
+            if (video.muted && !volume.hidden && video.volume === 0) { video.volume = 1; }
+            // Keep unmute synchronous with the gesture for Safari.
+            video.muted = !video.muted;
+            updateAudio();
+        });
+        video.addEventListener('volumechange', updateAudio);
+        updateAudio();
+    }
+
     function createTile(slot) {
         var tile = document.createElement('section');
         tile.className = 'tile';
@@ -3216,6 +3406,7 @@ function runPlayer() {
         var video = document.createElement('video');
         video.controls = false;
         video.autoplay = true;
+        if (web) { video.defaultMuted = true; }
         video.muted = true;
         video.playsInline = true;
         video.preload = 'auto';
@@ -3228,7 +3419,7 @@ function runPlayer() {
         dragHandle.className = 'drag-handle';
         dragHandle.title = '拖动调整画面顺序';
         dragHandle.setAttribute('aria-label', '拖动调整画面顺序');
-        dragHandle.draggable = true;
+        dragHandle.draggable = !web;
         dragHandle.textContent = '⠿';
         var close = document.createElement('button');
         close.type = 'button';
@@ -3289,6 +3480,11 @@ function runPlayer() {
         time.className = 'time';
         time.textContent = '0:00';
         transport.append(play, volume, time);
+        if (web) {
+            volumeIcon.remove();
+            addWebAudioControls(video, volume, volumeSlider);
+            bindTouchSort(dragHandle, tile);
+        }
 
         var controls = document.createElement('div');
         controls.className = 'controls';
@@ -3340,19 +3536,7 @@ function runPlayer() {
             }
             event.preventDefault();
             event.dataTransfer.dropEffect = 'move';
-            grid.querySelectorAll('.drop-before,.drop-after').forEach(function (element) {
-                element.classList.remove('drop-before', 'drop-after');
-            });
-            var tiles = Array.from(grid.querySelectorAll('.tile'));
-            var sourceIndex = tiles.indexOf(dragState.tile);
-            var targetIndex = tiles.indexOf(tile);
-            // Dropping an earlier tile onto a later tile must place it after
-            // the target. This also makes the common two-video case swap
-            // reliably instead of reinserting the first tile before the second.
-            var after = sourceIndex < targetIndex;
-            dragState.target = tile;
-            dragState.after = after;
-            tile.classList.add(after ? 'drop-after' : 'drop-before');
+            markDropTarget(tile);
         });
         tile.addEventListener('drop', function (event) {
             if (!dragState || dragState.tile === tile) {
@@ -3362,11 +3546,11 @@ function runPlayer() {
             commitDragState();
         });
         status.addEventListener('click', function () {
-            video.play().catch(function () {});
+            requestUserPlayback(slot);
         });
         play.addEventListener('click', function () {
             if (video.paused) {
-                video.play().catch(function () {});
+                requestUserPlayback(slot);
             } else {
                 video.pause();
             }
@@ -3381,7 +3565,14 @@ function runPlayer() {
                 return segment.id === segmentSelect.value;
             }) || null;
             if (slot.activeSegment) {
-                if (settings.mediaCacheMode === 'off') {
+                resumeFinishedSlot(slot);
+                if (web && (settings.mediaCacheMode === 'off' || !canCache() ||
+                    !isHlsStream(slot.cacheStreamTemplate)) && !slot.clipOfflinePlaylist && !slot.clipCacheLoading) {
+                    // Reuse the active online session, including native Safari HLS.
+                    seekExact(video, slot.activeSegment.startMs);
+                    requestUserPlayback(slot);
+                    setSegmentCacheLabel(slot, '在线', '正在在线循环');
+                } else if (settings.mediaCacheMode === 'off') {
                     restoreOnlinePlayback(slot, '正在恢复在线循环…', slot.activeSegment.startMs)
                         .then(function () { video.play().catch(function () {}); })
                         .catch(function (error) { showToast(error.message, 4800); });
@@ -3389,7 +3580,7 @@ function runPlayer() {
                     slot.forceClipCache = true;
                     cacheActiveSegment(slot);
                 }
-            } else {
+            } else if (!web || slot.clipOfflinePlaylist || slot.clipCacheLoading) {
                 restoreOnlinePlayback(slot, '正在恢复在线播放…')
                     .catch(function (error) { showToast(error.message, 4800); });
             }
@@ -3434,7 +3625,12 @@ function runPlayer() {
         seekSlider.addEventListener('pointerup', function () {
             slot.seekDragging = false;
         });
+        seekSlider.addEventListener('pointercancel', function () {
+            slot.seekDragging = false;
+            preview.hidden = true;
+        });
         video.addEventListener('loadedmetadata', function () {
+            if (web) { updateGrid(); }
             diagnosticLog('video-loadedmetadata', {
                 state: diagnosticSlotState(slot)
             });
@@ -3462,12 +3658,13 @@ function runPlayer() {
             clearTimeout(slot.waitingTimer);
             if (!slot.clipCacheLoading) {
                 status.hidden = true;
+                slot.playbackPhase = '';
             }
             play.textContent = '❚❚';
             play.title = '暂停';
             reportStart(slot);
             scheduleNativeDecodeCheck(slot);
-            if (video.muted && video.volume > 0) {
+            if (!web && video.muted && video.volume > 0) {
                 video.muted = false;
             }
             diagnosticLog('video-playing', {
@@ -3484,7 +3681,17 @@ function runPlayer() {
                     return;
                 }
                 if (!slot.clipCacheReady) {
+                    if (web && ['media-error', 'hls-fatal', 'tap-to-play'].includes(slot.playbackPhase)) { return; }
                     setPlaybackStatus(slot, 'network-buffering', '网络缓冲中…');
+                    if (web) {
+                        slot.waitingTimer = setTimeout(function () {
+                            if (!slot.stopped && !slot.switchingStream && !slot.clipCacheLoading &&
+                                slot.playbackPhase === 'network-buffering' &&
+                                video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+                                setPlaybackStatus(slot, 'network-stalled', '缓冲时间较长，轻触画面重新连接');
+                            }
+                        }, 6000);
+                    }
                     diagnosticLog('video-waiting-confirmed', {
                         source: 'network',
                         state: diagnosticSlotState(slot)
@@ -3525,6 +3732,7 @@ function runPlayer() {
             });
         });
         video.addEventListener('play', function () {
+            resumeFinishedSlot(slot);
             reportProgress(slot, 'unpause');
             diagnosticLog('video-play', {
                 state: diagnosticSlotState(slot)
@@ -3543,7 +3751,7 @@ function runPlayer() {
             });
         });
         video.addEventListener('volumechange', function () {
-            volumeSlider.value = String(video.muted ? 0 : video.volume);
+            if (!web) { volumeSlider.value = String(video.muted ? 0 : video.volume); }
             reportProgress(slot, 'volumechange');
         });
         video.addEventListener('ended', function () {
@@ -3553,6 +3761,9 @@ function runPlayer() {
             if (slot.activeSegment) {
                 restartSegmentLoop(slot);
             } else {
+                // WebKit can report ended=true and paused=false, then silently
+                // resume when the user drags the seek slider back.
+                if (web && !video.paused) { video.pause(); }
                 reportStopped(slot);
             }
         });
@@ -3572,9 +3783,9 @@ function runPlayer() {
                 switchToFallback(slot, 'native media error').catch(function () {});
                 return;
             }
-            status.hidden = false;
-            status.textContent = video.error ?
+            var message = video.error ?
                 '播放失败（媒体错误 ' + video.error.code + '）' : '视频播放失败';
+            setPlaybackStatus(slot, 'media-error', message + (web ? '，轻触重试' : ''));
         });
         populateSegments(slot);
         startSegmentBoundaryMonitor(slot);
@@ -3585,9 +3796,15 @@ function runPlayer() {
         stream = stream || slot.stream;
         if (shouldUseHlsJs(slot, stream)) {
             if (!Hls || (typeof Hls.isSupported === 'function' && !Hls.isSupported())) {
-                return Promise.reject(new Error('当前 Chrome 无法使用 HLS.js 播放此转码流。'));
+                return Promise.reject(new Error('当前浏览器无法播放此 HLS 转码流。'));
             }
             var hlsConfig = createHlsConfig(slot, startPositionSeconds);
+            if (web && window.ManagedMediaSource) {
+                // iPhone requires either an AirPlay fallback or disabled remote
+                // playback before ManagedMediaSource can start streaming.
+                slot.video.disableRemotePlayback = true;
+                hlsConfig.preferManagedMediaSource = true;
+            }
             var hls = new Hls(hlsConfig);
             slot.hls = hls;
             slot.hlsMemoryLoaderEnabled = slot.mediaCacheEnabled;
@@ -3608,6 +3825,14 @@ function runPlayer() {
             });
             return new Promise(function (resolve, reject) {
                 var settled = false;
+                if (web) {
+                    slot.cancelHlsAttach = function () {
+                        if (!settled) {
+                            settled = true;
+                            reject(new DOMException('已取消加载视频', 'AbortError'));
+                        }
+                    };
+                }
                 hls.on(Hls.Events.MANIFEST_PARSED, function (event, data) {
                     diagnosticLog('hls-manifest-parsed', {
                         levels: data && data.levels ? data.levels.length : 0,
@@ -3619,6 +3844,7 @@ function runPlayer() {
                         return;
                     }
                     settled = true;
+                    slot.cancelHlsAttach = null;
                     // Manifest attachment is complete. Do not make callers wait
                     // for play() to resolve; that promise can remain pending
                     // until HLS has buffered the selected time position.
@@ -3641,8 +3867,9 @@ function runPlayer() {
                         return;
                     }
                     Promise.resolve(playPromise).catch(function (error) {
+                        if (slot.stopped || slot.hls !== hls) { return; }
                         if (error.name === 'NotAllowedError') {
-                            slot.status.textContent = '点击画面开始播放';
+                            setPlaybackStatus(slot, 'tap-to-play', '点击画面开始播放');
                         } else {
                             diagnosticLog('hls-play-request-failed', {
                                 error: diagnosticError(error),
@@ -3721,7 +3948,7 @@ function runPlayer() {
                             settled = true;
                             reject(error);
                         } else {
-                            setPlaybackStatus(slot, 'hls-fatal', error.message);
+                            setPlaybackStatus(slot, 'hls-fatal', error.message + (web ? '，轻触重试' : ''));
                         }
                     }
                 });
@@ -3757,8 +3984,9 @@ function runPlayer() {
                 return;
             }
             Promise.resolve(playPromise).catch(function (error) {
+                if (slot.stopped || slot.stream && !streamMatches(slot.stream, stream)) { return; }
                 if (error.name === 'NotAllowedError') {
-                    slot.status.textContent = '点击画面开始播放';
+                    setPlaybackStatus(slot, 'tap-to-play', '点击画面开始播放');
                     return;
                 }
                 diagnosticLog('native-play-request-failed', {
@@ -3800,6 +4028,13 @@ function runPlayer() {
         return Promise.resolve();
     }
 
+    function startProgressTimer(slot) {
+        clearInterval(slot.progressTimer);
+        slot.progressTimer = setInterval(function () {
+            reportProgress(slot, 'timeupdate');
+        }, PROGRESS_INTERVAL_MS);
+    }
+
     function addPayload(payload) {
         if (!payload || !payload.item || !payload.stream || !payload.endpoints) {
             throw new Error('收到的播放数据不完整。');
@@ -3807,8 +4042,8 @@ function runPlayer() {
         if (slots.size >= MAX_SLOTS) {
             throw new Error('当前版本最多同时播放 ' + MAX_SLOTS + ' 个视频。');
         }
-        if (Array.from(slots.values()).some(function (slot) {
-            return slot.item.Id === payload.item.Id;
+        if (slots.has(payload.requestId) || Array.from(slots.values()).some(function (slot) {
+            return String(slot.item.Id) === String(payload.item.Id);
         })) {
             throw new Error('这个视频已经在多画面窗口中。');
         }
@@ -3879,9 +4114,11 @@ function runPlayer() {
             },
             state: diagnosticSlotState(slot)
         });
+        var tile = createTile(slot);
         slots.set(slot.id, slot);
-        grid.appendChild(createTile(slot));
+        grid.appendChild(tile);
         updateGrid();
+        notifyPlayerChange();
         var initialStartSeconds = slot.startPositionMs / 1000;
         slot.startPositionMs = 0;
         return Promise.all([
@@ -3890,9 +4127,9 @@ function runPlayer() {
             loadThumbnails(slot)
         ])
             .then(function () {
-                slot.progressTimer = setInterval(function () {
-                    reportProgress(slot, 'timeupdate');
-                }, PROGRESS_INTERVAL_MS);
+                if (slot.stopped) { return; }
+                startProgressTimer(slot);
+                if (web) { return slot.id; }
                 slot.diagnosticTimer = setInterval(function () {
                     if (slot.activeSegment && !slot.stopped) {
                         diagnosticLog('playback-snapshot', {
@@ -3906,7 +4143,7 @@ function runPlayer() {
                     error: diagnosticError(error),
                     state: diagnosticSlotState(slot)
                 }, 'error');
-                removeSlot(slot.id);
+                if (slots.get(slot.id) === slot) { removeSlot(slot.id); }
                 throw error;
             });
     }
@@ -3968,7 +4205,7 @@ function runPlayer() {
         }, settings.controlsIdleMs);
     }
 
-    chrome.runtime.onMessage.addListener(function (message) {
+    function onQueueUpdated(message) {
         if (message && message.type === 'EMBY_MULTIWINDOW_QUEUE_UPDATED') {
             playerWindowIdPromise.then(function (windowId) {
                 if (!message.targetWindowId || message.targetWindowId === windowId) {
@@ -3976,7 +4213,8 @@ function runPlayer() {
                 }
             });
         }
-    });
+    }
+    if (!web) { chrome.runtime.onMessage.addListener(onQueueUpdated); }
     chrome.storage.onChanged.addListener(function (changes, area) {
         if (area === 'sync' && changes.previewWidth) {
             settings.previewWidth = Math.max(180,
@@ -3997,7 +4235,7 @@ function runPlayer() {
                 'off' : 'memory';
             if (settings.mediaCacheMode === 'off') {
                 slots.forEach(function (slot) {
-                    if (!slot.activeSegment) {
+                    if (!slot.activeSegment || web && !slot.clipOfflinePlaylist && !slot.clipCacheLoading) {
                         return;
                     }
                     restoreOnlinePlayback(slot, '片段缓存已关闭 · 正在恢复在线播放…')
@@ -4018,7 +4256,7 @@ function runPlayer() {
                 }
             });
         }
-        if (area === 'session' && Object.keys(changes).some(function (key) {
+        if (!web && area === 'session' && Object.keys(changes).some(function (key) {
             return key.indexOf(PENDING_PREFIX) === 0 && changes[key].newValue;
         })) {
             drainPending();
@@ -4027,7 +4265,7 @@ function runPlayer() {
     ['pointermove', 'pointerdown', 'keydown'].forEach(function (name) {
         stage.addEventListener(name, revealControls);
     });
-    layoutMode.addEventListener('change', function () {
+    if (layoutMode) layoutMode.addEventListener('change', function () {
         settings.playerLayout = layoutMode.value === 'column' ? 'column' : 'grid';
         updateGrid();
         revealControls();
@@ -4040,8 +4278,10 @@ function runPlayer() {
     });
     function toggleFullscreen() {
         try {
-            var action = document.fullscreenElement ? document.exitFullscreen() :
-                stage.requestFullscreen({navigationUI: 'hide'});
+            var exit = document.exitFullscreen || document.webkitExitFullscreen;
+            var enter = stage.requestFullscreen || stage.webkitRequestFullscreen;
+            var action = document.fullscreenElement || document.webkitFullscreenElement ?
+                exit.call(document) : enter.call(stage, {navigationUI: 'hide'});
             Promise.resolve(action).catch(function (error) {
                 showToast(error.message || '无法进入全屏，请使用浏览器的全屏功能。', 4800);
             });
@@ -4049,16 +4289,18 @@ function runPlayer() {
             showToast('此浏览器无法进入全屏，请使用浏览器的全屏功能。', 4800);
         }
     }
-    fullscreenButton.hidden = !document.fullscreenEnabled;
+    fullscreenButton.hidden = !(document.fullscreenEnabled || document.webkitFullscreenEnabled);
     fullscreenButton.addEventListener('click', toggleFullscreen);
-    document.addEventListener('fullscreenchange', function () {
-        var active = !!document.fullscreenElement;
+    function syncFullscreen() {
+        var active = !!(document.fullscreenElement || document.webkitFullscreenElement);
         fullscreenButton.textContent = active ? '⤢' : '⛶';
         fullscreenButton.title = active ? '退出全屏（Esc / F）' : '全屏（F / 双击画面）';
         fullscreenButton.setAttribute('aria-label', active ? '退出全屏' : '全屏');
         fullscreenButton.setAttribute('aria-pressed', String(active));
         revealControls();
-    });
+    }
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
     stage.addEventListener('dblclick', function (event) {
         if (event.target === stage || event.target === grid || event.target.tagName === 'VIDEO') {
             event.preventDefault();
@@ -4071,7 +4313,7 @@ function runPlayer() {
         event.preventDefault();
         toggleFullscreen();
     });
-    newWindowButton.addEventListener('click', function () {
+    function openExtensionWindow() {
         newWindowButton.disabled = true;
         chrome.runtime.sendMessage({
             type: 'EMBY_MULTIWINDOW_NEW_PLAYER'
@@ -4085,7 +4327,8 @@ function runPlayer() {
         }).finally(function () {
             newWindowButton.disabled = false;
         });
-    });
+    }
+    if (!web) { newWindowButton.addEventListener('click', openExtensionWindow); }
     window.addEventListener('error', function (event) {
         diagnosticLog('window-error', {
             message: event.message || '',
@@ -4101,33 +4344,38 @@ function runPlayer() {
         }, 'error');
     });
     window.addEventListener('pagehide', function () {
+        if (web) {
+            slots.forEach(function (slot) { removeSlot(slot.id, true); });
+            return;
+        }
         diagnosticLog('player-pagehide', {
             slots: Array.from(slots.values()).map(diagnosticSlotState)
         });
         flushDiagnosticLogsOnPageHide();
     });
-    window.addEventListener('beforeunload', function () {
+    function closeExtensionWindow() {
         slots.forEach(function (slot) {
             reportStopped(slot, true);
             destroyMedia(slot);
         });
-    });
+    }
+    if (!web) { window.addEventListener('beforeunload', closeExtensionWindow); }
 
     settingsReadyPromise = chrome.storage.sync.get({
         previewWidth: 280,
         controlsIdleSeconds: DEFAULT_CONTROLS_IDLE_MS / 1000,
         playerLayout: 'grid',
-        mediaCacheMode: 'memory',
+        mediaCacheMode: web ? 'off' : 'memory',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB,
         mediaCacheLimitVersion: 0
     }).then(function (stored) {
         var migratedLimit = stored.mediaCacheLimitMb;
         var migration = Promise.resolve();
-        if (Number(stored.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION &&
+        if (!web && Number(stored.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION &&
             Number(migratedLimit) === 256) {
             migratedLimit = DEFAULT_MEDIA_CACHE_LIMIT_MB;
         }
-        if (Number(stored.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION) {
+        if (!web && Number(stored.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION) {
             migration = chrome.storage.sync.set({
                 mediaCacheLimitMb: clampMediaCacheLimit(migratedLimit),
                 mediaCacheLimitVersion: MEDIA_CACHE_LIMIT_VERSION
@@ -4153,10 +4401,28 @@ function runPlayer() {
     });
     updateGrid();
     revealControls();
-    settingsReadyPromise.finally(function () {
-        drainPending();
-    });
-})();
+    if (web) {
+        window.addEventListener('resize', updateGrid);
+        window.EmbyMultiWindowPlayer = {
+            add: async function (payload) {
+                await settingsReadyPromise;
+                return addPayload(payload);
+            },
+            items: function () {
+                var tiles = Array.from(grid.querySelectorAll('.tile'));
+                return Array.from(slots.values()).sort(function (a, b) {
+                    return tiles.indexOf(a.tile) - tiles.indexOf(b.tile);
+                }).map(function (slot) { return {id: slot.id, item: slot.item}; });
+            },
+            remove: function (id) { removeSlot(id); },
+            clear: function () { slots.forEach(function (slot) { removeSlot(slot.id); }); },
+            toast: showToast,
+            canCache: canCache
+        };
+    } else {
+        settingsReadyPromise.finally(function () { drainPending(); });
+    }
+})(document.body.dataset.multiWindow === 'web', typeof chrome !== 'undefined' ? chrome : null);
 
 }
 function runOptions() {
@@ -4429,7 +4695,7 @@ function runEntry() {
     }
     window.__embyMultiWindowLoaded = true;
 
-    var VERSION = '0.7.28';
+    var VERSION = '0.7.33';
     var READY_RETRY_MS = 700;
     var MODULE_ROOT = './modules/';
     var SEGMENT_STORAGE_KEY = 'embySegmentLoop.v1';
@@ -4520,8 +4786,9 @@ function runEntry() {
         if (!toast) {
             toast = document.createElement('div');
             toast.id = 'emby-multiwindow-toast';
-            document.body.appendChild(toast);
+            toast.setAttribute('role', 'status');
         }
+        mountOverlay(toast);
         toast.textContent = message;
         toast.classList.add('is-visible');
         clearTimeout(toastTimer);
@@ -4580,9 +4847,9 @@ function runEntry() {
                 playbackManager.currentMediaSource(player);
             var positionTicks = 0;
             try {
+                // Both manager methods in Emby Web 4.9 return ticks, unlike video.currentTime.
                 positionTicks = playbackManager.getCurrentTicks ?
-                    playbackManager.getCurrentTicks(player) :
-                    Math.round((playbackManager.currentTime(player) || 0) * 10000000);
+                    playbackManager.getCurrentTicks(player) : playbackManager.currentTime(player);
             } catch (error) {
                 warn('读取原播放器进度失败。', error);
             }
@@ -4594,7 +4861,7 @@ function runEntry() {
                 player: player,
                 item: item,
                 mediaSource: mediaSource,
-                positionTicks: Math.max(0, Number(positionTicks) || 0)
+                positionTicks: Number.isFinite(Number(positionTicks)) ? Math.max(0, Math.round(positionTicks)) : 0
             };
         });
     }
@@ -4905,16 +5172,20 @@ function runEntry() {
 
     function pauseOriginal(context) {
         try {
-            if (context.player && context.playbackManager &&
-                context.playbackManager.isPlaying(context.player)) {
-                context.playbackManager.pause(context.player);
+            var manager = context.playbackManager;
+            if (!context.player || !manager) { return; }
+            // Preparing the new playback request can outlive a track change.
+            var current = manager.currentItem();
+            if (current && String(current.Id) === String(context.item.Id) &&
+                manager.getCurrentPlayer() === context.player && manager.isPlaying(context.player)) {
+                manager.pause(context.player);
             }
         } catch (error) {
             warn('暂停原播放器失败。', error);
         }
     }
 
-    function queueContext(contextPromise, trigger, openInNewWindow) {
+    function queueContext(contextOrReader, trigger, openInNewWindow) {
         var preparedWindow = null;
         try {
             preparedWindow = window.__embyMultiWindowPrepareWindow ?
@@ -4926,7 +5197,9 @@ function runEntry() {
         if (trigger) {
             trigger.disabled = true;
         }
-        Promise.resolve(contextPromise).then(function (context) {
+        Promise.resolve().then(function () {
+            return typeof contextOrReader === 'function' ? contextOrReader() : contextOrReader;
+        }).then(function (context) {
             return preparePayload(context).then(function (payload) {
                 payload.openInNewWindow = !!openInNewWindow;
                 if (preparedWindow) { payload.targetPlayerId = preparedWindow; }
@@ -4980,7 +5253,7 @@ function runEntry() {
     }
 
     function renderDetailButton(view, item) {
-        if (!view || !isVideoItem(item)) {
+        if (!view || !view.querySelector) {
             return;
         }
         var host = view.querySelector('.mainDetailButtons');
@@ -4988,6 +5261,10 @@ function runEntry() {
             return;
         }
         var button = host.querySelector('.emby-multiwindow-detail-button');
+        if (!isVideoItem(item)) {
+            if (button) { button.remove(); }
+            return;
+        }
         if (!button) {
             button = document.createElement('button');
             button.type = 'button';
@@ -4998,6 +5275,11 @@ function runEntry() {
             button.addEventListener('click', function (event) {
                 event.preventDefault();
                 event.stopPropagation();
+                var routeId = routeItemId();
+                if (routeId && String(button.embyMultiWindowItem.Id) !== routeId) {
+                    scanDetailButtons();
+                    return;
+                }
                 if (button.embyMultiWindowItem) {
                     queueContext(
                         detailContext(button.embyMultiWindowItem),
@@ -5067,8 +5349,17 @@ function runEntry() {
         });
     }
 
+    function mountOverlay(node) {
+        // Only descendants of the fullscreen container appear in the top layer.
+        var full = document.fullscreenElement || document.webkitFullscreenElement;
+        var host = full && full !== document.documentElement && full.querySelector('video') ? full : document.body;
+        if (host && node.parentNode !== host) { host.appendChild(node); }
+    }
+
     function updateLauncherVisibility() {
         if (launcher) {
+            mountOverlay(launcher);
+            if (toast) { mountOverlay(toast); }
             launcher.hidden = !hasVisiblePlaybackVideo();
         }
         scanDetailButtons();
@@ -5088,9 +5379,10 @@ function runEntry() {
         launcher.innerHTML = '<span class="emby-multiwindow-icon">▦</span>' +
             '<span>加入多画面</span>';
         launcher.addEventListener('click', function (event) {
-            queueContext(getCurrentPlaybackContext(), launcher, event.shiftKey);
+            event.preventDefault();
+            event.stopPropagation();
+            queueContext(getCurrentPlaybackContext, launcher, event.shiftKey);
         });
-        document.body.appendChild(launcher);
         updateLauncherVisibility();
     }
 
@@ -5099,6 +5391,8 @@ function runEntry() {
             window.ApiClient && typeof window.ApiClient.getPlaybackInfo === 'function') {
             createLauncher();
             document.addEventListener('itemshow', onItemShow);
+            document.addEventListener('fullscreenchange', updateLauncherVisibility);
+            document.addEventListener('webkitfullscreenchange', updateLauncherVisibility);
             launcherObserver = new MutationObserver(scheduleLauncherUpdate);
             launcherObserver.observe(document.body, {
                 childList: true,
@@ -5407,8 +5701,14 @@ if (mode === 'player') { whenDocumentReady(() => {
 
 function activateEntry() {
     if (mode === 'player' || mode === 'options' || !siteAllowed(location.href) || entryActivated) { return; }
+    // A direct link explicitly selects the server player. A second installed
+    // userscript must not process the first script's ADD_VIDEO messages again.
+    if (/\/MultiWindow\/index\.html$/i.test(location.pathname) ||
+        typeof window.__embyMultiWindowPrepareWindow === 'function') { return; }
     entryActivated = true;
     window.__embyMultiWindowPrepareWindow = newWindow => prepareWindow(newWindow);
+    // The server entry checks the hook at startup and listens for late activation.
+    window.dispatchEvent(new window.Event('emby-multiwindow-userscript-ready'));
     window.addEventListener('message', event => {
         const data = event.data;
         if (event.source !== window || event.origin !== location.origin || !data ||

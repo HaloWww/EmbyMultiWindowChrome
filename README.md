@@ -1,7 +1,17 @@
 # Emby Multi Window
 
-Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的极简 Chrome
-弹出窗口，不使用原生 Picture-in-Picture。
+提供三个版本，分别为 Emby Server 插件、Chrome Manifest V3 扩展和油猴脚本。
+
+## Emby Server 插件 · 手机与电脑
+
+[下载插件 1.1.0](dist/Emby.Plugins.MultiWindow-1.1.0.zip) · [安装与使用说明](server/README.md)
+
+Linux 安装脚本默认在 Emby Web 详情页添加「加入更多画面」，播放页右下角添加「加入多画面」。
+点击可把影片和进度发送到分屏窗口。按住 Shift 点击会新建一组画面。当前站点已启用油猴时，按钮和菜单优先使用油猴。
+手机、平板或电脑也可以直接打开 `/emby/MultiWindow/index.html` 使用独立网页版。
+用自己的 Emby 账号登录，在同一页搜索并选择一到四部影片。页面会根据屏幕和视频比例调整布局，
+支持独立控制、触摸排序和 Segment Loop 片段循环。服务端版的片段内存缓存默认关闭。
+以下章节介绍 Chrome 扩展和油猴版，其安装方式及缓存默认值只适用于对应版本。
 
 ## 功能
 
@@ -45,7 +55,7 @@ Chrome Manifest V3 扩展。它把多个 Emby 播放会话放入一个普通的�
 
 ### 下载版
 
-1. 下载 [`dist/EmbyMultiWindowChrome-0.7.32.zip`](dist/EmbyMultiWindowChrome-0.7.32.zip)。
+1. 下载 [`dist/EmbyMultiWindowChrome-0.7.33.zip`](dist/EmbyMultiWindowChrome-0.7.33.zip)。
 2. 解压到一个固定目录。
 3. 打开 `chrome://extensions/`。
 4. 开启“开发者模式”。
@@ -104,6 +114,10 @@ LRU 淘汰。选择
 HTTP 缓存头控制，扩展无法像 HLS/MSE 一样可靠接管或强制释放。
 
 ## 油猴脚本（实验版）
+
+0.7.33 与服务器插件 1.1.0 共存。启用油猴时，每个位置只显示一套入口。
+修正从播放页读取备用进度时的时间单位，在网页全屏时将按钮放入全屏容器。
+发送途中切换影片时，保留新影片的播放状态。系统接管视频全屏时请先退出全屏再添加。
 
 0.7.32 增加上下排列布局。有2–4路视频时，右上角“布局”可选择“网格”（默认）或“单列竖排”；
 竖排时视频按当前顺序从上到下排列，单路视频仍独占画面。播放中切换立即生效，

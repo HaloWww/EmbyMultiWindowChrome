@@ -8,9 +8,12 @@ const runtime = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'runtim
 const version = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8')).version;
 const values = new Map(), watchers = new Map();
 function createContext(href) {
-    const opened = [], messages = [], pageListeners = new Map();
+    const opened = [], messages = [], pageListeners = new Map(), events = [];
     const document = {readyState: 'complete', documentElement: {replaceWith() {}}, importNode: node => node};
-    const window = {document, stop() {}, addEventListener: (name, callback) => {
+    const window = {document, Event, dispatchEvent(event) {
+        assert.equal(typeof window.__embyMultiWindowPrepareWindow, 'function');
+        events.push(event.type);
+    }, stop() {}, addEventListener: (name, callback) => {
         pageListeners.set(name, [...(pageListeners.get(name) || []), callback]);
     }, postMessage: data => messages.push(data), outerWidth: 1100, outerHeight: 720,
         open(url) { const popup = {url, closed: false, focus() {}}; opened.push(popup); return popup; }, focus() {}};
@@ -43,13 +46,18 @@ function createContext(href) {
         runPlayer() {}, runOptions() {}, entryStarts: 0, runEntry() { sandbox.entryStarts++; }};
     vm.createContext(sandbox);
     vm.runInContext(runtime, sandbox);
-    return {sandbox, opened, messages, pageListeners};
+    return {sandbox, opened, messages, pageListeners, events};
 }
 (async () => {
     const entry = createContext('http://127.0.0.1/web/index.html');
+    assert.deepEqual(entry.events, ['emby-multiwindow-userscript-ready']);
+    const serverPlayer = createContext('http://127.0.0.1/proxy/emby/MultiWindow/index.html');
+    assert.equal(serverPlayer.sandbox.entryStarts, 0, 'Direct links retain the server player');
+    assert.deepEqual(serverPlayer.events, []);
     const target = entry.sandbox.window.__embyMultiWindowPrepareWindow(false);
     assert.equal(entry.opened.length, 1);
     const player = createContext(entry.opened[0].url);
+    assert.deepEqual(player.events, []);
     assert.equal(vm.runInContext('chrome.runtime.getManifest().version', player.sandbox), version);
     assert.equal(player.sandbox.portraitStarts, 1, 'Player windows initialize portrait fill support');
     assert.equal(player.sandbox.portraitAttaches, 1, 'Player windows reattach after replacing documentElement');
@@ -87,10 +95,12 @@ function createContext(href) {
     assert.equal(vm.runInContext('siteAllowed("https://unconfigured.example")', entry.sandbox), false);
     const blocked = createContext('http://192.168.8.10:8096/web/index.html');
     assert.equal(blocked.sandbox.entryStarts, 0);
+    assert.deepEqual(blocked.events, []);
     await vm.runInContext('chrome.storage.sync.set({allowedSites: ["http://127.0.0.1", "http://192.168.8.10:8096"]})', anotherTab.sandbox);
     assert.equal(blocked.sandbox.entryStarts, 1, 'Saving the site should activate already open tabs');
     await vm.runInContext('chrome.storage.sync.set({allowedSites: ["http://192.168.8.10:8096"]})', anotherTab.sandbox);
     assert.equal(blocked.sandbox.entryStarts, 1, 'Settings updates must not duplicate the bridge');
+    assert.deepEqual(blocked.events, ['emby-multiwindow-userscript-ready']);
     values.delete('embyMultiWindow.userscript.settings');
     const lan = createContext('http://192.168.8.10:8096/web/index.html');
     assert.equal(lan.sandbox.entryStarts, 1, 'The requested LAN server should be enabled by default');

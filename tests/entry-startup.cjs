@@ -12,6 +12,10 @@ const origin = 'http://192.168.8.10:8096';
 const gmMock = `
 window.unsafeWindow = window;
 window.bootCrypto = {secure: isSecureContext, uuid: typeof crypto.randomUUID};
+window.handoffs = [];
+window.addEventListener('emby-multiwindow-userscript-ready', () => {
+  window.handoffs.push(typeof window.__embyMultiWindowPrepareWindow);
+});
 const gmValues = new Map(), gmWatchers = new Map();
 window.GM_getValue = (key, fallback) => gmValues.has(key) ? gmValues.get(key) : fallback;
 window.GM_setValue = (key, value) => {
@@ -48,6 +52,71 @@ setTimeout(() => {
   };
 }, 50);
 </script></body></html>`;
+async function checkPlaybackHandoff(page) {
+  await page.evaluate(() => {
+    const current = {Id: 'playing', Name: 'Playing', MediaType: 'Video'};
+    const source = {Id: 'source', Container: 'mp4', MediaStreams: [{Type: 'Video', Codec: 'h264'}]};
+    const player = {};
+    window.transfer = {ticks: [], payloads: [], paused: 0, current};
+    window.manager = {
+      currentItem: () => transfer.current, getCurrentPlayer: () => player,
+      getCurrentTicks: () => 123456789, currentTime: () => 246813579,
+      currentMediaSource: () => source, isPlaying: () => true, pause: () => transfer.paused++
+    };
+    class Client {
+      getItem(user, id) { return Promise.resolve({Id: id, MediaType: 'Video', Name: id}); }
+      serverAddress() { return location.origin; }
+      deviceId() { return 'device'; }
+      getCurrentUserId() { return 'test-user'; }
+      setAuthenticationInfo() {}
+      isLoggedIn() { return true; }
+      accessToken() { return 'dummy'; }
+      getUrl(path) { return new URL(path, location.origin).href; }
+      getPlaybackInfo(id, options) {
+        transfer.ticks.push(options.StartTimeTicks);
+        if (transfer.switchItem) transfer.current = {...current, Id: 'next'};
+        return Promise.resolve({MediaSources: [source]});
+      }
+    }
+    window.Emby.importModule = async name => {
+      if (name === 'playbackManager') return manager;
+      if (name.endsWith('/apiclient.js')) return Client;
+      if (name.endsWith('/browserdeviceprofile.js')) return () => ({});
+      throw new Error(name);
+    };
+    window.ApiClient = new Client();
+    window.open = () => ({focus() {}});
+    window.addEventListener('message', ({data}) => {
+      if (data?.type === 'ADD_VIDEO') transfer.payloads.push(data.payload);
+    });
+    const container = document.createElement('div');
+    container.id = 'hostPlayer';
+    container.innerHTML = '<video src="data:video/mp4;base64,"></video>';
+    document.body.append(container);
+  });
+  const launcher = page.locator('#emby-multiwindow-launcher');
+  await launcher.waitFor({state: 'visible'});
+  await page.evaluate(() => document.querySelector('#hostPlayer').requestFullscreen());
+  await page.locator('#hostPlayer #emby-multiwindow-launcher').waitFor();
+  await launcher.click();
+  await page.waitForFunction(() => transfer.paused === 1);
+  assert.deepEqual(await page.evaluate(() => transfer.ticks), [123456789]);
+  assert.deepEqual(await page.evaluate(() => transfer.payloads.map(p => [p.item.Id, p.startPositionTicks])),
+    [['playing', 123456789]]);
+  await page.evaluate(() => document.exitFullscreen());
+  await page.locator('body > #emby-multiwindow-launcher').waitFor();
+  await page.evaluate(() => { delete manager.getCurrentTicks; transfer.switchItem = true; });
+  await launcher.click({modifiers: ['Shift']});
+  await page.waitForFunction(() => transfer.payloads.length === 2 && !document.querySelector('#emby-multiwindow-launcher').disabled);
+  assert.deepEqual(await page.evaluate(() => transfer.ticks), [123456789, 246813579]);
+  assert.equal(await page.evaluate(() => transfer.payloads[1].startPositionTicks), 246813579);
+  assert.equal(await page.evaluate(() => transfer.payloads[1].openInNewWindow), true);
+  assert.equal(await page.evaluate(() => transfer.paused), 1, 'a new playing item must not be paused');
+  await page.evaluate(() => document.querySelector('#hostPlayer').remove());
+  await launcher.waitFor({state: 'hidden'});
+  console.log('Emby playback handoff, fullscreen, resume ticks and track change: OK');
+}
+
 (async () => {
   const browser = await chromium.launch({
     executablePath: process.env.EMBY_TEST_BROWSER || 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true
@@ -61,6 +130,7 @@ setTimeout(() => {
     await page.goto(origin + '/web/index.html#!/item?id=movie-1');
     const boot = await page.evaluate(() => window.bootCrypto);
     assert.deepEqual(boot, {secure:false, uuid:'undefined'});
+    assert.deepEqual(await page.evaluate(() => window.handoffs), ['function']);
     await page.locator('.emby-multiwindow-detail-button').waitFor({state:'visible'});
     assert.equal(await page.locator('.emby-multiwindow-detail-button').count(), 1);
     assert.equal(await page.evaluate(() => document.querySelector('.emby-multiwindow-detail-button').embyMultiWindowItem.Id), 'movie-1');
@@ -79,6 +149,8 @@ setTimeout(() => {
     assert.equal(await page.locator('.emby-multiwindow-detail-button').count(), 1);
     assert.deepEqual(errors, []);
     console.log('HTTP LAN startup, missed itemshow, route races and restored details: OK');
+    await checkPlaybackHandoff(page);
+    assert.deepEqual(errors, []);
     const player = await browser.newPage();
     await player.addInitScript({content: gmMock + '\n' + resourceCode + requiredCode + '\n' + script});
     await player.route(origin + '/**', route => route.fulfill({contentType:'text/html', body:html}));

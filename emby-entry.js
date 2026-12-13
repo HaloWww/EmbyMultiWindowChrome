@@ -6,7 +6,7 @@
     }
     window.__embyMultiWindowLoaded = true;
 
-    var VERSION = '0.7.28';
+    var VERSION = '0.7.33';
     var READY_RETRY_MS = 700;
     var MODULE_ROOT = './modules/';
     var SEGMENT_STORAGE_KEY = 'embySegmentLoop.v1';
@@ -97,8 +97,9 @@
         if (!toast) {
             toast = document.createElement('div');
             toast.id = 'emby-multiwindow-toast';
-            document.body.appendChild(toast);
+            toast.setAttribute('role', 'status');
         }
+        mountOverlay(toast);
         toast.textContent = message;
         toast.classList.add('is-visible');
         clearTimeout(toastTimer);
@@ -157,9 +158,9 @@
                 playbackManager.currentMediaSource(player);
             var positionTicks = 0;
             try {
+                // Both manager methods in Emby Web 4.9 return ticks, unlike video.currentTime.
                 positionTicks = playbackManager.getCurrentTicks ?
-                    playbackManager.getCurrentTicks(player) :
-                    Math.round((playbackManager.currentTime(player) || 0) * 10000000);
+                    playbackManager.getCurrentTicks(player) : playbackManager.currentTime(player);
             } catch (error) {
                 warn('读取原播放器进度失败。', error);
             }
@@ -171,7 +172,7 @@
                 player: player,
                 item: item,
                 mediaSource: mediaSource,
-                positionTicks: Math.max(0, Number(positionTicks) || 0)
+                positionTicks: Number.isFinite(Number(positionTicks)) ? Math.max(0, Math.round(positionTicks)) : 0
             };
         });
     }
@@ -482,16 +483,20 @@
 
     function pauseOriginal(context) {
         try {
-            if (context.player && context.playbackManager &&
-                context.playbackManager.isPlaying(context.player)) {
-                context.playbackManager.pause(context.player);
+            var manager = context.playbackManager;
+            if (!context.player || !manager) { return; }
+            // Preparing the new playback request can outlive a track change.
+            var current = manager.currentItem();
+            if (current && String(current.Id) === String(context.item.Id) &&
+                manager.getCurrentPlayer() === context.player && manager.isPlaying(context.player)) {
+                manager.pause(context.player);
             }
         } catch (error) {
             warn('暂停原播放器失败。', error);
         }
     }
 
-    function queueContext(contextPromise, trigger, openInNewWindow) {
+    function queueContext(contextOrReader, trigger, openInNewWindow) {
         var preparedWindow = null;
         try {
             preparedWindow = window.__embyMultiWindowPrepareWindow ?
@@ -503,7 +508,9 @@
         if (trigger) {
             trigger.disabled = true;
         }
-        Promise.resolve(contextPromise).then(function (context) {
+        Promise.resolve().then(function () {
+            return typeof contextOrReader === 'function' ? contextOrReader() : contextOrReader;
+        }).then(function (context) {
             return preparePayload(context).then(function (payload) {
                 payload.openInNewWindow = !!openInNewWindow;
                 if (preparedWindow) { payload.targetPlayerId = preparedWindow; }
@@ -557,7 +564,7 @@
     }
 
     function renderDetailButton(view, item) {
-        if (!view || !isVideoItem(item)) {
+        if (!view || !view.querySelector) {
             return;
         }
         var host = view.querySelector('.mainDetailButtons');
@@ -565,6 +572,10 @@
             return;
         }
         var button = host.querySelector('.emby-multiwindow-detail-button');
+        if (!isVideoItem(item)) {
+            if (button) { button.remove(); }
+            return;
+        }
         if (!button) {
             button = document.createElement('button');
             button.type = 'button';
@@ -575,6 +586,11 @@
             button.addEventListener('click', function (event) {
                 event.preventDefault();
                 event.stopPropagation();
+                var routeId = routeItemId();
+                if (routeId && String(button.embyMultiWindowItem.Id) !== routeId) {
+                    scanDetailButtons();
+                    return;
+                }
                 if (button.embyMultiWindowItem) {
                     queueContext(
                         detailContext(button.embyMultiWindowItem),
@@ -644,8 +660,17 @@
         });
     }
 
+    function mountOverlay(node) {
+        // Only descendants of the fullscreen container appear in the top layer.
+        var full = document.fullscreenElement || document.webkitFullscreenElement;
+        var host = full && full !== document.documentElement && full.querySelector('video') ? full : document.body;
+        if (host && node.parentNode !== host) { host.appendChild(node); }
+    }
+
     function updateLauncherVisibility() {
         if (launcher) {
+            mountOverlay(launcher);
+            if (toast) { mountOverlay(toast); }
             launcher.hidden = !hasVisiblePlaybackVideo();
         }
         scanDetailButtons();
@@ -665,9 +690,10 @@
         launcher.innerHTML = '<span class="emby-multiwindow-icon">▦</span>' +
             '<span>加入多画面</span>';
         launcher.addEventListener('click', function (event) {
-            queueContext(getCurrentPlaybackContext(), launcher, event.shiftKey);
+            event.preventDefault();
+            event.stopPropagation();
+            queueContext(getCurrentPlaybackContext, launcher, event.shiftKey);
         });
-        document.body.appendChild(launcher);
         updateLauncherVisibility();
     }
 
@@ -676,6 +702,8 @@
             window.ApiClient && typeof window.ApiClient.getPlaybackInfo === 'function') {
             createLauncher();
             document.addEventListener('itemshow', onItemShow);
+            document.addEventListener('fullscreenchange', updateLauncherVisibility);
+            document.addEventListener('webkitfullscreenchange', updateLauncherVisibility);
             launcherObserver = new MutationObserver(scheduleLauncherUpdate);
             launcherObserver.observe(document.body, {
                 childList: true,
