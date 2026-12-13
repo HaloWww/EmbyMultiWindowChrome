@@ -5,10 +5,12 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const {webcrypto} = require('node:crypto');
 const runtime = fs.readFileSync(path.join(__dirname, '..', 'userscript', 'runtime.js'), 'utf8');
+const bridge = fs.readFileSync(path.join(__dirname, '..', 'bridge.js'), 'utf8');
 const version = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8')).version;
 const values = new Map(), watchers = new Map();
 function createContext(href) {
     const opened = [], messages = [], pageListeners = new Map(), events = [];
+    const timers = new Map();
     const document = {readyState: 'complete', documentElement: {replaceWith() {}}, importNode: node => node};
     const window = {document, Event, dispatchEvent(event) {
         assert.equal(typeof window.__embyMultiWindowPrepareWindow, 'function');
@@ -27,6 +29,8 @@ function createContext(href) {
         DOMParser: class { parseFromString() { return {documentElement: {}}; } },
         MutationObserver: class { observe() {} disconnect() {} },
         setInterval: () => 1, clearInterval() {},
+        setTimeout(callback, delay) { timers.set(callback, delay); return callback; },
+        clearTimeout(callback) { timers.delete(callback); },
         GM_getValue: (key, fallback) => values.has(key) ? structuredClone(values.get(key)) : fallback,
         GM_setValue: (key, value) => {
             const old = values.get(key); values.set(key, structuredClone(value));
@@ -46,7 +50,84 @@ function createContext(href) {
         runPlayer() {}, runOptions() {}, entryStarts: 0, runEntry() { sandbox.entryStarts++; }};
     vm.createContext(sandbox);
     vm.runInContext(runtime, sandbox);
-    return {sandbox, opened, messages, pageListeners, events};
+    function send(payload) {
+        const event = {source: window, origin: location.origin,
+            data: {source: 'emby-multiwindow-page', type: 'ADD_VIDEO', payload}};
+        for (const callback of pageListeners.get('message') || []) callback(event);
+    }
+    return {sandbox, opened, messages, pageListeners, events, send, timers};
+}
+
+// Extension content scripts have separate globals but receive the same page messages.
+async function attachExtension(context) {
+    const adds = [];
+    const chrome = {runtime: {async sendMessage(message) {
+        if (message.type === 'EMBY_MULTIWINDOW_INIT') return {ok: true, enabled: true};
+        assert.equal(message.type, 'EMBY_MULTIWINDOW_ADD');
+        adds.push(message.payload);
+        return {ok: true};
+    }}};
+    const {window, location} = context.sandbox;
+    vm.runInNewContext(bridge, {window, location, chrome});
+    await new Promise(resolve => setImmediate(resolve));
+    return adds;
+}
+
+async function checkJoinResults(entry, other, player, target) {
+    const signal = 'embyMultiWindow.userscript.joinResult';
+    const key = id => 'embyMultiWindow.userscript.request.embyMultiWindow.pending.' + id;
+    const send = (context, requestId) => context.send({
+        requestId, targetPlayerId: target, confirmJoin: true, item: {Id: requestId},
+        stream: {url: 'https://media.invalid/?api_key=test-only'}
+    });
+    const result = (requestId, ok, error, sender = player) => {
+        sender.sandbox.result = {type: 'EMBY_MULTIWINDOW_JOIN_RESULT', requestId, ok, error, token: 'test-only'};
+        return vm.runInContext('chrome.runtime.sendMessage(result)', sender.sandbox);
+    };
+    const unrelated = createContext('http://127.0.0.1/web/index.html?embyMultiWindow=player&embyMultiWindowId=other');
+    const sent = [];
+    watchers.get(signal).push((_, old, value) => { if (value) sent.push(structuredClone(value)); });
+    const listenerCount = watchers.get(signal).length;
+    const initial = entry.messages.length;
+    send(entry, 'accepted');
+    send(other, 'rejected');
+    assert.equal(entry.messages.length, initial, 'Enqueue alone must not pause the original player');
+    assert.equal(other.messages.length, 0);
+    assert.equal(entry.timers.size, 1);
+    assert.equal(other.timers.size, 1);
+    await result('accepted', true, '', unrelated);
+    assert.equal(sent.length, 0, 'A different player cannot confirm this request');
+    assert.ok(values.has(key('accepted')));
+    await result('rejected', false, 'Window full');
+    assert.deepEqual(sent[0], {requestId: 'rejected', ok: false, error: 'Window full'});
+    assert.equal(other.messages.at(-1).ok, false);
+    assert.equal(other.messages.at(-1).error, 'Window full');
+    assert.equal(other.timers.size, 0);
+    assert.ok(!values.has(key('rejected')) && !values.has(signal));
+    assert.equal(entry.messages.length, initial, 'A different tab’s result must not complete this handoff');
+    await result('accepted', true);
+    assert.deepEqual(sent[1], {requestId: 'accepted', ok: true, error: ''});
+    assert.equal(entry.messages.at(-1).ok, true);
+    assert.equal(entry.messages.at(-1).requestId, 'accepted');
+    assert.equal(entry.timers.size, 0);
+    assert.ok(!values.has(key('accepted')) && !values.has(signal));
+    send(entry, 'unsafe-error');
+    await result('unsafe-error', false, 'Failure https://media.invalid/?api_key=test-only');
+    assert.equal(sent[2].ok, false);
+    assert.ok(!JSON.stringify(sent).includes('test-only'), 'Join signals never include media URLs or tokens');
+    send(entry, 'expired');
+    const [[fire, delay]] = entry.timers;
+    assert.equal(delay, 25000);
+    fire();
+    assert.equal(entry.messages.at(-1).requestId, 'expired');
+    assert.equal(entry.messages.at(-1).ok, false);
+    assert.equal(entry.timers.size, 0);
+    assert.ok(!values.has(key('expired')));
+    await result('expired', true);
+    assert.equal(entry.messages.length, initial + 3, 'A late reply must not report success after timeout');
+    assert.equal(sent.length, 3);
+    assert.ok(!values.has(signal));
+    assert.equal(watchers.get(signal).length, listenerCount);
 }
 (async () => {
     const entry = createContext('http://127.0.0.1/web/index.html');
@@ -55,6 +136,12 @@ function createContext(href) {
     assert.equal(serverPlayer.sandbox.entryStarts, 0, 'Direct links retain the server player');
     assert.deepEqual(serverPlayer.events, []);
     const target = entry.sandbox.window.__embyMultiWindowPrepareWindow(false);
+    assert.equal(entry.opened.length, 1);
+    assert.equal(entry.sandbox.window.__embyMultiWindowPrepareWindow(false), target,
+        'Two ordinary launches before DOMContentLoaded must reuse the opening player');
+    const anotherTab = createContext('http://127.0.0.1/web/index.html');
+    assert.equal(anotherTab.sandbox.window.__embyMultiWindowPrepareWindow(false), target);
+    assert.equal(anotherTab.opened.length, 0, 'The reservation also works across tabs');
     assert.equal(entry.opened.length, 1);
     const player = createContext(entry.opened[0].url);
     assert.deepEqual(player.events, []);
@@ -69,12 +156,13 @@ function createContext(href) {
     const reused = entry.sandbox.window.__embyMultiWindowPrepareWindow(false);
     assert.equal(reused, target);
     assert.equal(entry.opened.length, 1, 'Adding to active window must not reopen or navigate it');
+    const extensionAdds = await attachExtension(entry);
     for (const requestId of ['one', 'two']) {
-        const payload = {requestId, targetPlayerId: target, item: {Id: requestId}};
-        const event = {source: entry.sandbox.window, origin: 'http://127.0.0.1',
-            data: {source: 'emby-multiwindow-page', type: 'ADD_VIDEO', payload}};
-        entry.pageListeners.get('message').forEach(callback => callback(event));
+        entry.send({requestId, targetPlayerId: target, item: {Id: requestId}});
     }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(extensionAdds.length, 0, 'Only the userscript handles requests reserved for its player');
+    assert.deepEqual(entry.messages.map(result => [result.requestId, result.ok]), [['one', true], ['two', true]]);
     assert.equal(notifications.length, 2);
     const queue = await vm.runInContext('chrome.storage.session.get(null)', player.sandbox);
     assert.equal(Object.keys(queue).length, 2);
@@ -82,7 +170,19 @@ function createContext(href) {
     await vm.runInContext('chrome.storage.session.remove("embyMultiWindow.pending.one")', player.sandbox);
     assert.equal(Object.keys(await vm.runInContext('chrome.storage.session.get(null)', player.sandbox)).length, 1);
     assert.ok(!values.has('embyMultiWindow.userscript.request.embyMultiWindow.pending.one'));
-    const anotherTab = createContext('http://127.0.0.1/web/index.html');
+    const settingsKey = 'embyMultiWindow.userscript.settings';
+    const preserved = {allowedSites: ['http://127.0.0.1'], previewWidth: 320, mediaCacheMode: 'off'};
+    values.set(settingsKey, {...preserved, clipCacheQuality: '720'});
+    const queueKey = 'embyMultiWindow.userscript.request.embyMultiWindow.pending.two';
+    await vm.runInContext('chrome.storage.sync.remove("clipCacheQuality")', player.sandbox);
+    assert.deepEqual(values.get(settingsKey), preserved, 'Remove a retired setting without resetting other options');
+    await vm.runInContext('chrome.storage.sync.remove(["mediaCacheMode", "embyMultiWindow.pending.two"])', player.sandbox);
+    assert.ok(values.has(queueKey), 'Settings removal must never delete a pending request');
+    assert.deepEqual(values.get(settingsKey), {allowedSites: preserved.allowedSites, previewWidth: 320});
+    await vm.runInContext('chrome.storage.session.remove(["previewWidth", "embyMultiWindow.pending.two"])', player.sandbox);
+    assert.ok(!values.has(queueKey));
+    assert.equal(values.get(settingsKey).previewWidth, 320, 'Queue removal must leave settings intact');
+    await checkJoinResults(entry, anotherTab, player, target);
     assert.equal(anotherTab.sandbox.window.__embyMultiWindowPrepareWindow(false), target);
     assert.equal(anotherTab.opened.length, 0, 'Another tab should signal existing player rather than duplicate its ID');
     values.set('embyMultiWindow.userscript.settings', {allowedSites: ['http://127.0.0.1', 'https://other-emby.example']});
@@ -92,10 +192,32 @@ function createContext(href) {
     const newTarget = anotherTab.sandbox.window.__embyMultiWindowPrepareWindow(true);
     assert.notEqual(newTarget, target);
     assert.equal(anotherTab.opened.length, 1);
+    anotherTab.opened[0].closed = true;
+    anotherTab.send({requestId: 'closed', targetPlayerId: newTarget});
+    assert.equal(anotherTab.messages.at(-1).ok, false, 'Never confirm a handoff to a closed popup');
+    assert.ok(!values.has('embyMultiWindow.userscript.request.embyMultiWindow.pending.closed'));
+    const replacement = anotherTab.sandbox.window.__embyMultiWindowPrepareWindow(false);
+    assert.notEqual(replacement, newTarget, 'Closed popups must not be reused');
+    const replacementPlayer = createContext(anotherTab.opened[1].url);
+    assert.equal(entry.sandbox.window.__embyMultiWindowPrepareWindow(false), replacement);
+    replacementPlayer.pageListeners.get('pagehide').forEach(callback => callback());
+    entry.send({requestId: 'departed', targetPlayerId: replacement});
+    assert.equal(entry.messages.at(-1).ok, false, 'Cross-tab handoff also checks that the player has not left');
+    assert.ok(!values.has('embyMultiWindow.userscript.request.embyMultiWindow.pending.departed'));
+    assert.equal(extensionAdds.length, 0, 'A closed userscript player must not trigger a second extension window');
+    const stalled = entry.sandbox.window.__embyMultiWindowPrepareWindow(false);
+    values.get('embyMultiWindow.userscript.window.' + stalled).seen -= 16000;
+    assert.notEqual(entry.sandbox.window.__embyMultiWindowPrepareWindow(false), stalled, 'Abandoned reservations expire');
     assert.equal(vm.runInContext('siteAllowed("https://unconfigured.example")', entry.sandbox), false);
     const blocked = createContext('http://192.168.8.10:8096/web/index.html');
     assert.equal(blocked.sandbox.entryStarts, 0);
     assert.deepEqual(blocked.events, []);
+    const extensionOnly = await attachExtension(blocked);
+    blocked.send({requestId: 'extension', openInNewWindow: true});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(extensionOnly.length, 1, 'An extension-only site must still be able to open its own player');
+    assert.equal(extensionOnly[0].openInNewWindow, true);
+    assert.deepEqual(blocked.messages.map(result => result.ok), [true]);
     await vm.runInContext('chrome.storage.sync.set({allowedSites: ["http://127.0.0.1", "http://192.168.8.10:8096"]})', anotherTab.sandbox);
     assert.equal(blocked.sandbox.entryStarts, 1, 'Saving the site should activate already open tabs');
     await vm.runInContext('chrome.storage.sync.set({allowedSites: ["http://192.168.8.10:8096"]})', anotherTab.sandbox);
@@ -105,5 +227,5 @@ function createContext(href) {
     const lan = createContext('http://192.168.8.10:8096/web/index.html');
     assert.equal(lan.sandbox.entryStarts, 1, 'The requested LAN server should be enabled by default');
     assert.equal(vm.runInContext('siteAllowed("http://192.168.8.10:8097")', lan.sandbox), false);
-    console.log('Userscript popup reuse, concurrent queue, consume and cross-tab routing tests: OK');
+    console.log('Userscript popup lifecycle, extension priority, settings migration, queue and join acknowledgments: OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });

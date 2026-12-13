@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const assert = require('node:assert/strict');
 
 const sessionData = {};
 const syncData = {};
@@ -98,6 +99,7 @@ const chrome = {
 const source = fs.readFileSync(path.resolve(__dirname, '..', 'background.js'), 'utf8');
 vm.runInNewContext(source, {
     chrome,
+    setTimeout, clearTimeout,
     fetch: async () => ({ok: true}),
     Promise,
     Number,
@@ -185,5 +187,26 @@ function send(message, sender) {
     if (!forcedNew || forcedNew.targetWindowId !== 102) {
         throw new Error('Shift-add did not create and target a new player window');
     }
+    const join = requestId => send({type: 'EMBY_MULTIWINDOW_ADD', payload: {requestId, confirmJoin: true}});
+    const reply = (requestId, windowId, ok) => send({
+        type: 'EMBY_MULTIWINDOW_JOIN_RESULT', requestId, ok, error: ok ? undefined : 'full'
+    }, {tab: {windowId}, url: chrome.runtime.getURL('player.html')});
+    let accepted = false;
+    const result = join('playing').then(() => { accepted = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    await reply('playing', 101, true);
+    assert.equal(accepted, false, 'Another window cannot confirm this handoff');
+    await reply('playing', 102, true);
+    await result;
+    assert.equal(accepted, true);
+    const full = assert.rejects(join('duplicate'), /full/);
+    await new Promise(resolve => setImmediate(resolve));
+    await reply('duplicate', 102, false);
+    await full;
+    const closed = assert.rejects(join('closed'), /已关闭/);
+    await new Promise(resolve => setImmediate(resolve));
+    await listeners.removed(102);
+    await closed;
+    assert.ok(!sessionData['embyMultiWindow.pending.closed']);
     console.log('Multi-window background smoke test: OK');
 })();

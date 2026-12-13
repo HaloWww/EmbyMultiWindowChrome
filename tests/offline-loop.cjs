@@ -142,14 +142,44 @@ function gmShim() {
                     const cache = {url: base + `/hls/${kind}/main.m3u8?PlaySessionId=original-${i}&AllowVideoStreamCopy=false&VideoCodec=h264`, isHls: true,
                         playSessionId: `original-${i}`, playMethod: 'Transcode'};
                     const direct = {url: base + '/original.mp4', isHls: false, playMethod: 'DirectPlay', playSessionId: `direct-${i}`};
-                    await api.addPayload({requestId: `test-${i}`, item: {Id: `item-${i}`, Name: `真实媒体 ${i}`, RunTimeTicks: 1800000000},
+                    const payload = {requestId: `test-${i}`, item: {Id: `item-${i}`, Name: `真实媒体 ${i}`, RunTimeTicks: 1800000000},
                         mediaSource: {Id: `source-${i}`, RunTimeTicks: 1800000000}, stream: cache, cacheStream: cache, directStream: direct,
                         endpoints: {stopEncoding: base + `/stop?PlaySessionId=original-${i}`, segments: base + '/segments',
                             thumbnailSet: base + '/thumbnails', thumbnailImage: base + '/image', reportStart: base + '/start',
-                            reportProgress: base + '/progress', reportStopped: base + '/stopped'}});
+                            reportProgress: base + '/progress', reportStopped: base + '/stopped'}};
+                    const testPause = count === 4 && i === 0;
+                    if (testPause) {
+                        // Close in the same task, before the first manifest can arrive.
+                        const stream = {...cache, playSessionId: 'closing', url: base + '/hls/ts/main.m3u8?PlaySessionId=closing'};
+                        // Some Chromium builds advertise native HLS, so force the HLS.js
+                        // branch only for the pending-attachment cancellation check.
+                        const nativeProbe = HTMLMediaElement.prototype.canPlayType;
+                        let pending;
+                        try {
+                            HTMLMediaElement.prototype.canPlayType = () => '';
+                            pending = api.addPayload({...payload, requestId: 'closing', stream, cacheStream: stream, directStream: null});
+                        } finally {
+                            HTMLMediaElement.prototype.canPlayType = nativeProbe;
+                        }
+                        const closing = api.getSlots()[0];
+                        if (!closing.hls) throw new Error('Expected pending HLS attachment');
+                        closing.tile.querySelector('.close').click();
+                        pending.then(() => {
+                            window.pendingClosed = closing.stopped && !closing.hls && !closing.tile.isConnected;
+                        }, error => { window.pendingClosed = error.message; });
+                    }
+                    await api.addPayload(payload);
                     const slot = api.getSlots()[i];
+                    await slot.segmentsReady;
+                    if (testPause) await slot.video.play();
                     slot.segmentSelect.value = 'late';
                     slot.segmentSelect.dispatchEvent(new Event('change'));
+                    if (testPause) {
+                        // Pause before the asynchronous prefetch can finish.
+                        if (!slot.clipCacheLoading || slot.video.paused) throw new Error('Expected playing prefetch');
+                        slot.tile.querySelector('.play').click();
+                        if (!slot.video.paused) throw new Error('Pause was ignored during prefetch');
+                    }
                 }
             }, {base, kind, count});
             try {
@@ -166,6 +196,13 @@ function gmShim() {
                 throw error;
             }
             const before = requests.length;
+            if (count === 4) {
+                assert.equal(await page.evaluate(() => window.pendingClosed), true, 'Closing must settle the pending add');
+                assert.ok(stopped.has('closing'), 'Closing must stop the pending encoder');
+                assert.deepEqual(await page.evaluate(() => window.__embyMultiWindowCacheTest.getSlots()
+                    .map(slot => slot.video.paused)), [true, false, false, false]);
+                await page.locator('.tile .play').first().evaluate(button => button.click());
+            }
             await page.evaluate(() => window.__embyMultiWindowCacheTest.getSlots().forEach((slot, index) => {
                 window.initialHits[index] = slot.cacheHits;
                 slot.video.addEventListener('seeked', () => { if (Math.abs(slot.video.currentTime - 80) < 1) { window.loopCounts[index]++; } });

@@ -6,7 +6,7 @@
     }
     window.__embyMultiWindowLoaded = true;
 
-    var VERSION = '0.7.36';
+    var VERSION = '0.7.37';
     var READY_RETRY_MS = 700;
     var MODULE_ROOT = './modules/';
     var SEGMENT_STORAGE_KEY = 'embySegmentLoop.v1';
@@ -269,9 +269,14 @@
             // a playlist entry advertised as 6 seconds, shifting the cached
             // content away from the segment timestamps selected on the MP4.
             AllowVideoStreamCopy: false,
-            AllowAudioStreamCopy: true,
-            MaxStreamingBitrate: 40000000
+            AllowAudioStreamCopy: true
         };
+        // Preserve the active playback and device limits. Omitting the
+        // negotiated bitrate can cause Emby to fall back to 8 Mbps.
+        var deviceLimit = Number(profile && profile.MaxStreamingBitrate);
+        var activeLimit = Number(context.mediaSource && context.mediaSource.MaxStreamingBitrate);
+        options.MaxStreamingBitrate = deviceLimit > 0 ? deviceLimit : 200000000;
+        if (activeLimit > 0) options.MaxStreamingBitrate = Math.min(options.MaxStreamingBitrate, activeLimit);
         if (context.mediaSource && context.mediaSource.Id) {
             options.MediaSourceId = context.mediaSource.Id;
         }
@@ -513,6 +518,8 @@
         }).then(function (context) {
             return preparePayload(context).then(function (payload) {
                 payload.openInNewWindow = !!openInNewWindow;
+                // A queued request can still be rejected by a full player.
+                payload.confirmJoin = !!context.player;
                 if (preparedWindow) { payload.targetPlayerId = preparedWindow; }
                 pending.set(payload.requestId, {context: context, trigger: trigger});
                 window.postMessage({

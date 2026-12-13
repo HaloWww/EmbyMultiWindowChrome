@@ -193,9 +193,31 @@ async function run(engine) {
         await page.fill('#search', '');
         await film(2).tap();
         await snap('picker');
+        const settingsKey = 'multiwindow:' + new URL('../', base).pathname + ':settings';
+        await page.evaluate(key => localStorage.setItem(key, JSON.stringify({
+            previewWidth: 180, clipCacheQuality: '720'
+        })), settingsKey);
         await page.reload();
         await film(1).tap();
         await film(2).tap();
+        assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), settingsKey),
+            {previewWidth: 180}, 'Migration should remove only the obsolete cache quality setting');
+        // Compare with this server's actual HLS parameters, including any device
+        // or account limits. Never record complete authenticated playback URLs.
+        await page.evaluate(() => {
+            window.cacheProfiles = new Map();
+            const prepare = window.MultiWindowPlayback.prepare;
+            window.MultiWindowPlayback.prepare = async (...args) => {
+                const payload = await prepare(...args);
+                if (payload.cacheStream) {
+                    const params = new URL(payload.cacheStream.url).searchParams;
+                    const profile = Array.from(params).filter(([key]) =>
+                        /^(maxheight|maxwidth|videobitrate)$/i.test(key));
+                    window.cacheProfiles.set(params.get('MediaSourceId'), profile);
+                }
+                return payload;
+            };
+        });
         await page.tap('#watch');
         await playing(2);
         const tiles = page.locator('.tile');
@@ -240,21 +262,20 @@ async function run(engine) {
         await film(4).tap();
         await page.tap('#preferences');
         const cache = await page.isEnabled('#cache');
-        assert.ok(await page.isDisabled('#clipCacheQuality'));
-        if (cache) {
-            await page.selectOption('#cache', '128');
-            await page.selectOption('#clipCacheQuality', '720');
-        }
+        assert.equal(await page.locator('#clipCacheQuality').count(), 0);
+        assert.equal(await page.inputValue('#previewWidth'), '180');
+        if (cache) await page.selectOption('#cache', '128');
         await page.tap('#done');
         await page.tap('#watch');
         await playing(1);
         await controls();
-        let capped = false, segments = 0;
+        const cacheProfiles = [];
+        let segments = 0;
         page.on('request', request => {
             const {pathname, searchParams: params} = new URL(request.url());
             if (pathname.endsWith('/master.m3u8')) {
-                const within = (key, max) => Number(params.get(key)) > 0 && Number(params.get(key)) <= max;
-                capped ||= within('MaxHeight', 720) && within('MaxWidth', 1280) && within('VideoBitrate', 6000000);
+                cacheProfiles.push([params.get('MediaSourceId'), Array.from(params).filter(([key]) =>
+                    /^(maxheight|maxwidth|videobitrate)$/i.test(key))]);
             }
             if (pathname.endsWith('.ts')) segments++;
         });
@@ -262,7 +283,13 @@ async function run(engine) {
         if (cache) {
             await page.waitForFunction(() => document.querySelector('video').src.startsWith('blob:') &&
                 document.querySelector('.segments select').selectedOptions[0].textContent.includes('内存'), null, {timeout: 35000});
-            assert.ok(capped, 'The clip transcode should honor the selected 720p cap');
+            assert.ok(cacheProfiles.length, 'Expected an HLS clip request');
+            const negotiated = new Map(await page.evaluate(() => Array.from(window.cacheProfiles)));
+            const profile = pairs => pairs.map(([key, value]) => [key.toLowerCase(), value]).sort();
+            for (const [source, actual] of cacheProfiles) {
+                assert.ok(negotiated.has(source), 'No negotiated profile for this clip');
+                assert.deepEqual(profile(actual), profile(negotiated.get(source)), 'The cache must preserve negotiated video quality');
+            }
             assert.ok(segments > 0 && segments <= 8, 'Excessive prefetch for the 2–5 s clip: ' + segments);
             console.log(engine, 'TS requests until ready:', segments);
         }
@@ -278,6 +305,35 @@ async function run(engine) {
         await page.waitForFunction(() => window.wraps >= 2);
         await controls();
         await page.tap('.tile .close');
+        // Optional local fixture: 7 s, 3840x2160 H.264 "Resolution Trial".
+        // Provide only the segment definition. Both video streams come from Emby.
+        if (cache && process.env.MW_TEST_4K === '1') {
+            await page.route('**/SegmentLoop/Segments/**', route => route.fulfill({
+                json: [{id: 'detail', name: 'Resolution', startMs: 1000, endMs: 5000}]
+            }));
+            await page.fill('#search', 'Resolution Trial');
+            await page.locator('.film').filter({hasText: 'Resolution Trial'}).first().tap();
+            await page.tap('#watch');
+            await playing(1);
+            const dimensions = () => page.locator('video').evaluate(video => [video.videoWidth, video.videoHeight]);
+            assert.deepEqual(await dimensions(), [3840, 2160]);
+            await controls();
+            await zoomButtons.first().tap();
+            await zoomPanel.getByRole('slider', {name: '缩放倍率'}).fill('250');
+            await zoomPanel.locator('.embyPortraitFitClose').tap();
+            const magnification = () => page.locator('video').evaluate(video =>
+                Math.round(video.getBoundingClientRect().width / video.clientWidth * 100));
+            assert.equal(await magnification(), 250);
+            await page.selectOption('.segments select', 'detail');
+            await page.waitForFunction(() => document.querySelector('video').src.startsWith('blob:') &&
+                document.querySelector('.segments select').selectedOptions[0].textContent.includes('内存') &&
+                document.querySelector('video').videoWidth, null, {timeout: 35000});
+            assert.deepEqual(await dimensions(), [3840, 2160]);
+            assert.equal(await magnification(), 250);
+            console.log('4K cached at 3840x2160 with 250% zoom preserved');
+            await controls();
+            await page.tap('.tile .close');
+        }
         await page.tap('#preferences');
         await page.tap('#logout');
         await page.waitForSelector('#welcome');

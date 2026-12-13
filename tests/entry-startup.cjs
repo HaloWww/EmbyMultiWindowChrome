@@ -55,9 +55,10 @@ setTimeout(() => {
 async function checkPlaybackHandoff(page) {
   await page.evaluate(() => {
     const current = {Id: 'playing', Name: 'Playing', MediaType: 'Video'};
-    const source = {Id: 'source', Container: 'mp4', MediaStreams: [{Type: 'Video', Codec: 'h264'}]};
+    const source = {Id: 'source', Container: 'mp4', MaxStreamingBitrate: 65000000,
+      MediaStreams: [{Type: 'Video', Codec: 'h264'}]};
     const player = {};
-    window.transfer = {ticks: [], payloads: [], paused: 0, current};
+    window.transfer = {ticks: [], limits: [], payloads: [], paused: 0, current};
     window.manager = {
       currentItem: () => transfer.current, getCurrentPlayer: () => player,
       getCurrentTicks: () => 123456789, currentTime: () => 246813579,
@@ -74,6 +75,7 @@ async function checkPlaybackHandoff(page) {
       getUrl(path) { return new URL(path, location.origin).href; }
       getPlaybackInfo(id, options) {
         transfer.ticks.push(options.StartTimeTicks);
+        transfer.limits.push(options.MaxStreamingBitrate);
         if (transfer.switchItem) transfer.current = {...current, Id: 'next'};
         return Promise.resolve({MediaSources: [source]});
       }
@@ -81,7 +83,7 @@ async function checkPlaybackHandoff(page) {
     window.Emby.importModule = async name => {
       if (name === 'playbackManager') return manager;
       if (name.endsWith('/apiclient.js')) return Client;
-      if (name.endsWith('/browserdeviceprofile.js')) return () => ({});
+      if (name.endsWith('/browserdeviceprofile.js')) return () => ({MaxStreamingBitrate: 200000000});
       throw new Error(name);
     };
     window.ApiClient = new Client();
@@ -95,23 +97,43 @@ async function checkPlaybackHandoff(page) {
     document.body.append(container);
   });
   const launcher = page.locator('#emby-multiwindow-launcher');
+  const confirmJoin = async (count, ok) => {
+    await page.waitForFunction(n => transfer.payloads.length === n, count);
+    assert.equal(await page.evaluate(() => transfer.payloads.at(-1).confirmJoin), true);
+    assert.equal(await launcher.isDisabled(), true, 'Enqueuing alone must not complete the handoff');
+    await page.evaluate(ok => {
+      const {requestId} = transfer.payloads.at(-1);
+      GM_setValue('embyMultiWindow.userscript.joinResult', {requestId, ok, error: ok ? '' : 'Window full'});
+    }, ok);
+    await page.waitForFunction(() => !document.querySelector('#emby-multiwindow-launcher').disabled);
+  };
   await launcher.waitFor({state: 'visible'});
   await page.evaluate(() => document.querySelector('#hostPlayer').requestFullscreen());
   await page.locator('#hostPlayer #emby-multiwindow-launcher').waitFor();
   await launcher.click();
+  await page.waitForFunction(() => transfer.payloads.length === 1);
+  assert.equal(await page.evaluate(() => transfer.paused), 0);
+  await confirmJoin(1, true);
   await page.waitForFunction(() => transfer.paused === 1);
   assert.deepEqual(await page.evaluate(() => transfer.ticks), [123456789]);
+  assert.deepEqual(await page.evaluate(() => transfer.limits), [65000000]);
   assert.deepEqual(await page.evaluate(() => transfer.payloads.map(p => [p.item.Id, p.startPositionTicks])),
     [['playing', 123456789]]);
   await page.evaluate(() => document.exitFullscreen());
   await page.locator('body > #emby-multiwindow-launcher').waitFor();
   await page.evaluate(() => { delete manager.getCurrentTicks; transfer.switchItem = true; });
   await launcher.click({modifiers: ['Shift']});
+  await confirmJoin(2, true);
   await page.waitForFunction(() => transfer.payloads.length === 2 && !document.querySelector('#emby-multiwindow-launcher').disabled);
   assert.deepEqual(await page.evaluate(() => transfer.ticks), [123456789, 246813579]);
   assert.equal(await page.evaluate(() => transfer.payloads[1].startPositionTicks), 246813579);
   assert.equal(await page.evaluate(() => transfer.payloads[1].openInNewWindow), true);
   assert.equal(await page.evaluate(() => transfer.paused), 1, 'a new playing item must not be paused');
+  await page.evaluate(() => { transfer.switchItem = false; });
+  await launcher.click();
+  await confirmJoin(3, false);
+  assert.equal(await page.evaluate(() => transfer.paused), 1, 'A rejection must leave the same item playing');
+  assert.equal(await page.locator('#emby-multiwindow-toast').textContent(), 'Window full');
   await page.evaluate(() => document.querySelector('#hostPlayer').remove());
   await launcher.waitFor({state: 'hidden'});
   console.log('Emby playback handoff, fullscreen, resume ticks and track change: OK');

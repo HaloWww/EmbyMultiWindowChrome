@@ -11,6 +11,9 @@
             data.type !== 'ADD_VIDEO' || !data.payload) {
             return;
         }
+        // The userscript has already reserved a player for this request. Both
+        // bridges can hear the same page message, even with just one button.
+        if (data.payload.targetPlayerId) { return; }
         chrome.runtime.sendMessage({
             type: 'EMBY_MULTIWINDOW_ADD',
             payload: data.payload

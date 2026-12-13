@@ -9,7 +9,6 @@
 
     function browserProfile() {
         const video = document.createElement('video');
-        const touch = window.matchMedia('(pointer: coarse)').matches;
         const mp4 = ['h264'];
         if (video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')) mp4.push('hevc');
         if (video.canPlayType('video/mp4; codecs="av01.0.05M.08"')) mp4.push('av1');
@@ -21,13 +20,15 @@
         }
         return {
             SupportedMediaTypes: 'Video',
-            MaxStreamingBitrate: touch ? 12000000 : 40000000,
+            // Same negotiation ceiling as Emby Web 4.9's browserdeviceprofile.
+            // Omitting it makes Emby default to 8 Mbps and can downscale 4K.
+            // The server chooses the actual encoder rate and enforces its limits.
+            MaxStreamingBitrate: 200000000,
             DirectPlayProfiles: direct,
             TranscodingProfiles: [{
                 Type: 'Video', Context: 'Streaming', Protocol: 'hls', Container: 'ts',
                 VideoCodec: 'h264', AudioCodec: 'aac', MaxAudioChannels: '2',
-                MinSegments: 1, BreakOnNonKeyFrames: true,
-                ...(touch ? {MaxWidth: 1920, MaxHeight: 1080} : {})
+                MinSegments: 1, BreakOnNonKeyFrames: true
             }],
             ContainerProfiles: [], CodecProfiles: [], ResponseProfiles: [], SubtitleProfiles: []
         };

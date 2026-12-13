@@ -13,7 +13,6 @@
     var siteList = document.getElementById('siteList');
     var siteError = document.getElementById('siteError');
     var mediaCacheMode = document.getElementById('mediaCacheMode');
-    var clipCacheQuality = document.getElementById('clipCacheQuality');
     var mediaCacheLimit = document.getElementById('mediaCacheLimitMb');
     var mediaCacheLimitValue = document.getElementById('mediaCacheLimitValue');
     var cacheLimitRow = document.getElementById('cacheLimitRow');
@@ -167,7 +166,6 @@
         mediaCacheLimit.value = String(limit);
         mediaCacheLimitValue.value = formatCacheLimit(limit);
         var disabled = mediaCacheMode.disabled || mediaCacheMode.value !== 'memory';
-        clipCacheQuality.disabled = disabled;
         mediaCacheLimit.disabled = disabled;
         cacheLimitRow.classList.toggle('is-disabled', disabled);
     }
@@ -214,12 +212,6 @@
             flashSaved('缓存方式已保存');
         });
     });
-    clipCacheQuality.addEventListener('change', function () {
-        if (clipCacheQuality.disabled) { return; }
-        chrome.storage.sync.set({clipCacheQuality: clipCacheQuality.value}).then(function () {
-            flashSaved('缓存画质已保存，下次选择片段时生效');
-        });
-    });
     mediaCacheLimit.addEventListener('input', renderCacheSettings);
     mediaCacheLimit.addEventListener('change', function () {
         var value = clampCacheLimit(mediaCacheLimit.value);
@@ -237,10 +229,15 @@
         controlsIdleSeconds: DEFAULT_CONTROLS_IDLE_SECONDS,
         allowedSites: DEFAULT_ALLOWED_SITES,
         mediaCacheMode: 'memory',
-        clipCacheQuality: 'source',
+        clipCacheQuality: null, // Only read the retired setting for migration.
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB,
         mediaCacheLimitVersion: 0
     }).then(function (settings) {
+        if (settings.clipCacheQuality != null) {
+            chrome.storage.sync.remove('clipCacheQuality').catch(function (error) {
+                console.warn('[Emby Multi Window] 无法清理旧版缓存画质设置', error);
+            });
+        }
         var migratedLimit = settings.mediaCacheLimitMb;
         if (Number(settings.mediaCacheLimitVersion) < MEDIA_CACHE_LIMIT_VERSION &&
             Number(migratedLimit) === 256) {
@@ -261,8 +258,6 @@
         renderSites();
         mediaCacheMode.value = settings.mediaCacheMode === 'off' ?
             'off' : 'memory';
-        clipCacheQuality.value = ['1080', '720'].includes(settings.clipCacheQuality) ?
-            settings.clipCacheQuality : 'source';
         // The userscript bundles Hls.js. Chrome's options page only has native MSE.
         var mse = window.ManagedMediaSource || window.MediaSource;
         var supported = typeof Hls !== 'undefined' && Hls ? Hls.isSupported() :
@@ -270,7 +265,7 @@
         if (!supported) {
             mediaCacheMode.value = 'off';
             mediaCacheMode.disabled = true;
-            document.getElementById('cacheQualityNote').textContent = '当前浏览器支持在线循环，无法使用内存缓存。';
+            document.getElementById('cacheNote').textContent = '当前浏览器支持在线循环，无法使用内存缓存。';
         }
         mediaCacheLimit.value = String(clampCacheLimit(migratedLimit));
         renderCacheSettings();

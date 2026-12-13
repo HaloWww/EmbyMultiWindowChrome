@@ -156,6 +156,7 @@ const {chromium} = require('playwright');
                     },
                     storage: {
                         sync: makeArea({
+                            clipCacheQuality: '720',
                             previewWidth: 280,
                             controlsIdleSeconds: 2.5
                         }),
@@ -468,6 +469,7 @@ const {chromium} = require('playwright');
                         const cacheStream = {
                             url: 'https://example.invalid/main.m3u8?' +
                                 'api_key=test-token&DeviceId=test-device&' +
+                                'MaxWidth=3840&MaxHeight=2160&VideoBitrate=24000000&' +
                                 'MediaSourceId=source-1&PlaySessionId=session-1',
                             isHls: true,
                             playMethod: 'Transcode',
@@ -867,6 +869,9 @@ const {chromium} = require('playwright');
                             firstRequestedFragment: requests[0],
                             independentCacheSession:
                                 slot.cacheStream.playSessionId !== 'session-1',
+                            preservesNegotiatedQuality: ['MaxWidth', 'MaxHeight', 'VideoBitrate'].every(key =>
+                                new URL(slot.cacheStream.url).searchParams.get(key) ===
+                                    new URL(cacheStream.url).searchParams.get(key)),
                             nonzeroCacheStartTimeTicks:
                                 new URL(nonzeroCacheStream.url)
                                     .searchParams.get('StartTimeTicks'),
@@ -956,6 +961,7 @@ const {chromium} = require('playwright');
                         !clipCacheResult.firstRequestedFragment
                             .includes('/hls/0.ts') ||
                         !clipCacheResult.independentCacheSession ||
+                        !clipCacheResult.preservesNegotiatedQuality ||
                         !clipCacheResult.nonzeroCacheSessionIndependent ||
                         clipCacheResult.nonzeroCacheStartTimeTicks !==
                             '500000000' ||
@@ -1125,20 +1131,17 @@ const {chromium} = require('playwright');
                     !await page.locator('#mediaCacheLimitMb').isVisible())) {
                 failures.push('options.html: media cache settings are not visible');
             } else if (pageName === 'options.html') {
-                const quality = page.locator('#clipCacheQuality');
-                if (!await quality.isEnabled() || await quality.inputValue() !== 'source') {
-                    failures.push('options.html: cache quality should preserve server defaults');
+                if (await page.locator('#clipCacheQuality').count()) {
+                    failures.push('options.html: obsolete quality control is still present');
                 }
-                await quality.selectOption('1080');
-                await page.waitForFunction(async () =>
-                    (await chrome.storage.sync.get({clipCacheQuality: ''})).clipCacheQuality === '1080');
+                const settings = await page.evaluate(() => chrome.storage.sync.get(null));
+                if ('clipCacheQuality' in settings || (!extensionId && settings.previewWidth !== 280)) {
+                    failures.push('options.html: obsolete quality setting migration failed');
+                }
                 await page.selectOption('#mediaCacheMode', 'off');
-                if (!await quality.isDisabled()) failures.push('options.html: cache quality enabled without cache');
+                if (!await page.isDisabled('#mediaCacheLimitMb')) failures.push('options.html: cache limit enabled without cache');
                 await page.selectOption('#mediaCacheMode', 'memory');
-                if (!await quality.isEnabled() || await quality.inputValue() !== '1080') {
-                    failures.push('options.html: cache quality was lost when re-enabling memory');
-                }
-                await quality.selectOption('source');
+                if (!await page.isEnabled('#mediaCacheLimitMb')) failures.push('options.html: cache limit should be enabled');
                 const cacheRange = await page.locator('#mediaCacheLimitMb')
                     .evaluate(element => ({
                         min: element.min,

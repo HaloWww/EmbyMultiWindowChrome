@@ -92,16 +92,10 @@
         <label>进度预览宽度<select id="previewWidth">
           <option value="180">180 px</option><option value="240">240 px</option><option value="320">320 px</option><option value="480">480 px</option>
         </select></label>
-        <label>每路片段缓存<select id="cache">
+        <label>每路片段缓存<select id="cache" aria-describedby="cacheNote">
           <option value="0">关闭</option><option value="64">64 MB</option><option value="128">128 MB</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option><option value="4096">4 GB</option>
         </select></label>
-        <p id="cacheNote">开启后使用设备内存缓存循环片段。手机建议从 64 MB 开始。</p>
-        <label>缓存画质<select id="clipCacheQuality" aria-describedby="cacheQualityNote" disabled>
-          <option value="source">沿用服务器上限</option>
-          <option value="1080">最高 1080p · 12 Mbps</option>
-          <option value="720">最高 720p · 6 Mbps</option>
-        </select></label>
-        <p id="cacheQualityNote">画质设置仅对下次选择片段时的后台缓存生效，不改变普通播放画质。</p>
+        <p id="cacheNote">片段缓存沿用 Emby 协商的画质。手机建议从 64 MB 开始。</p>
         <a target="_blank" rel="noopener noreferrer" href="index.html">打开另一组画面 ↗</a>
         <div class="account"><span id="accountName"></span><button type="button" id="logout">退出登录</button></div>
       </section>

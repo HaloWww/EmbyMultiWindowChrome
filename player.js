@@ -37,6 +37,7 @@
     var touchPlayer = web || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     stage.classList.toggle('touch-player', touchPlayer);
     var slots = new Map();
+    var encodingStops = new WeakMap();
     var playerWindowIdPromise = !web && chrome.windows.getCurrent().then(function (windowInfo) {
         return windowInfo.id;
     });
@@ -322,7 +323,6 @@
         controlsIdleMs: DEFAULT_CONTROLS_IDLE_MS,
         playerLayout: 'grid',
         mediaCacheMode: 'memory',
-        clipCacheQuality: 'source',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB
     };
 
@@ -471,6 +471,13 @@
             hlsConfig.backBufferLength =
                 bufferSettings.backBufferLength;
             hlsConfig.maxBufferSize = bufferSettings.maxBufferSize;
+        } else {
+            // Bound read-ahead for ordinary multi-pane HLS, including the
+            // foreground session during prefetch. Keep the back buffer for
+            // online loops so short repeats don't seek back to the server.
+            hlsConfig.maxBufferLength = 15;
+            hlsConfig.maxMaxBufferLength = 30;
+            hlsConfig.maxBufferSize = MSE_TARGET_BUFFER_BYTES;
         }
         return hlsConfig;
     }
@@ -1075,6 +1082,7 @@
         clearTimeout(slot.videoDecodeTimer);
         clearTimeout(slot.waitingTimer);
         clearTimeout(slot.statusHideTimer);
+        if (slot.metadataController) slot.metadataController.abort();
         cancelSegmentBoundaryMonitor(slot);
         cancelLoopSeek(slot);
         cancelClipCache(slot, false);
@@ -1104,16 +1112,18 @@
                     (web && slot.video.canPlayType('application/x-mpegURL'))));
     }
 
-    function detachStream(slot, releaseCache, preserveClipCache) {
+    function detachStream(slot, preserveClipCache) {
         if (!preserveClipCache) {
             cancelClipCache(slot, false);
+            slot.forceClipCache = false;
+            if (slot.activeSegment) setSegmentCacheLabel(slot, '在线', '正在在线循环');
         }
         clearTimeout(slot.videoDecodeTimer);
         clearTimeout(slot.waitingTimer);
         clearTimeout(slot.statusHideTimer);
         cancelLoopSeek(slot);
         destroyHls(slot);
-        if (releaseCache) {
+        if (!preserveClipCache) {
             releaseMediaCache(slot);
         }
         try {
@@ -1137,22 +1147,24 @@
         var resumeMs = Number.isFinite(Number(startPositionMs)) ?
             Math.max(0, Number(startPositionMs)) :
             Math.max(0, (slot.video.currentTime || 0) * 1000);
-        var wasPaused = slot.video.paused;
         var previousStream = slot.stream;
         slot.switchingStream = true;
         slot.fallbackStarted = !!automaticFallback;
         slot.status.hidden = false;
         slot.status.textContent = reason || '正在切换播放方式…';
-        detachStream(
-            slot,
-            !isHlsStream(targetStream),
-            !!preserveClipCache
-        );
+        detachStream(slot, preserveClipCache);
+        // The old session has no consumer once detached. Waiting for the
+        // next manifest would leak it on attach failure or rapid switching.
+        if (previousStream && previousStream.playMethod === 'Transcode' &&
+            previousStream.playSessionId !== targetStream.playSessionId) {
+            stopActiveEncoding(slot, previousStream).catch(function () {});
+        }
         // Opening a pane defaults to direct play. HLS memory caching is enabled
         // only for an explicitly selected clip or a manual cache-first switch.
         slot.mediaCacheEnabled = isHlsStream(targetStream) &&
             slot.forceClipCache;
         slot.stream = targetStream;
+        slot.restartHls = false;
         slot.fallbackStream = streamMatches(targetStream, slot.directStream) ?
             slot.cacheStream : null;
         return attachStream(
@@ -1160,15 +1172,7 @@
             targetStream,
             resumeMs / 1000
         ).then(function () {
-            if (previousStream && previousStream.playMethod === 'Transcode' &&
-                !streamMatches(previousStream, targetStream) &&
-                !streamMatches(previousStream, slot.stream)) {
-                stopActiveEncoding(slot, previousStream).catch(function () {});
-            }
             if (slot.stream !== targetStream || slot.stopped) return false;
-            if (wasPaused && !web) {
-                slot.video.pause();
-            }
             slot.switchingStream = false;
             return true;
         }).catch(function (error) {
@@ -1185,8 +1189,7 @@
             return Promise.resolve(false);
         }
         slot.directPlaybackFailed = true;
-        // The last clip session has already been stopped and may have a
-        // clip-only resolution cap. Never use it for normal playback.
+        // A previous clip session may already have been stopped.
         var fallbackStream = createClipCacheStream(slot, {start: slot.video.currentTime || 0}) ||
             slot.fallbackStream;
         if (!fallbackStream) return Promise.resolve(false);
@@ -1220,8 +1223,8 @@
             var currentFrames = slot.video.getVideoPlaybackQuality ?
                 slot.video.getVideoPlaybackQuality().totalVideoFrames || 0 : 0;
             var hasVideoFrame = renderedFrame || currentFrames > startFrames ||
-                (web && !slot.video.requestVideoFrameCallback && !slot.video.getVideoPlaybackQuality);
-            if (advanced && (slot.video.videoWidth === 0 || !hasVideoFrame)) {
+                (!slot.video.requestVideoFrameCallback && !slot.video.getVideoPlaybackQuality);
+            if (!document.hidden && !slot.video.paused && advanced && (slot.video.videoWidth === 0 || !hasVideoFrame)) {
                 switchToFallback(slot, 'audio advanced without decoded video frames')
                     .catch(function () {});
             }
@@ -1263,7 +1266,7 @@
     }
 
     function loadSegments(slot) {
-        return fetch(slot.endpoints.segments).then(function (response) {
+        return fetch(slot.endpoints.segments, {signal: slot.metadataController.signal}).then(function (response) {
             if (!response.ok) {
                 throw new Error('HTTP ' + response.status);
             }
@@ -1271,6 +1274,7 @@
         }).catch(function () {
             return slot.localSegments || [];
         }).then(function (segments) {
+            if (slot.metadataController.signal.aborted) return;
             slot.segments = (Array.isArray(segments) ? segments : [])
                 .map(normalizeSegment)
                 .filter(function (segment) {
@@ -1448,38 +1452,15 @@
             Math.random().toString(36).slice(2);
     }
 
-    function clipQuality(value) {
-        return value === '720' || value === '1080' ? value : 'source';
-    }
-
-    function limitClipQuality(url, quality) {
-        if (clipQuality(quality) === 'source') return;
-        var params = url.searchParams;
-        function cap(name, limit) {
-            // Emby query keys are case-insensitive. Keep stricter playback
-            // limits, including those set on the user's account or device.
-            Array.from(params.keys()).forEach(function (key) {
-                if (key.toLowerCase() !== name.toLowerCase()) return;
-                params.getAll(key).forEach(function (value) {
-                    if (Number(value) > 0) limit = Math.min(limit, Number(value));
-                });
-                params.delete(key);
-            });
-            params.set(name, String(limit));
-        }
-        cap('MaxWidth', quality === '720' ? 1280 : 1920);
-        cap('MaxHeight', quality === '720' ? 720 : 1080);
-        cap('VideoBitrate', quality === '720' ? 6000000 : 12000000);
-    }
-
-    function createClipCacheStream(slot, windowRange, quality) {
+    function createClipCacheStream(slot, windowRange) {
         var template = slot.cacheStreamTemplate || slot.cacheStream;
         if (!template || !isHlsStream(template)) {
             return null;
         }
         var playSessionId = createPlaybackSessionId();
         var url = new URL(template.url, location.href);
-        limitClipQuality(url, quality);
+        // A clip changes only the transcode session and starting position.
+        // Leave all negotiated tracks, resolution and bitrate parameters intact.
         Array.from(url.searchParams.keys()).forEach(function (key) {
             if (/^(playsessionid|starttimeticks)$/i.test(key)) url.searchParams.delete(key);
         });
@@ -1492,7 +1473,6 @@
             url: url.href,
             playSessionId: playSessionId,
             isHls: true,
-            clipQuality: clipQuality(quality),
             cacheWindowStart: windowRange.start
         });
     }
@@ -1529,25 +1509,36 @@
 
     function playlistVariantUrl(text, baseUrl, cacheStream) {
         var lines = String(text || '').split(/\r?\n/);
+        var best = null;
+        var attributes = null;
+        var mse = window.ManagedMediaSource || window.MediaSource;
         for (var index = 0; index < lines.length; index += 1) {
-            if (!/^#EXT-X-STREAM-INF:/i.test(lines[index].trim())) {
+            var line = lines[index].trim();
+            if (/^#EXT-X-STREAM-INF:/i.test(line)) {
+                attributes = line.slice(line.indexOf(':') + 1).trim();
                 continue;
             }
-            for (var next = index + 1; next < lines.length; next += 1) {
-                var candidate = lines[next].trim();
-                if (!candidate) {
-                    continue;
-                }
-                if (candidate.charAt(0) !== '#') {
-                    return authenticatedFragmentUrl(
-                        null,
-                        new URL(candidate, baseUrl).href,
-                        cacheStream
-                    );
-                }
+            if (attributes === null || !line || line.charAt(0) === '#') continue;
+            // The first rendition may be a low-bandwidth preview. Compare the
+            // variants offered by this negotiated master, never the tile size.
+            var resolution = /(?:^|,)\s*RESOLUTION=(\d+)x(\d+)/i.exec(attributes);
+            var bandwidth = /(?:^|,)\s*BANDWIDTH=(\d+)/i.exec(attributes);
+            var codecs = /(?:^|,)\s*CODECS="([^"]+)"/i.exec(attributes);
+            attributes = null;
+            if (codecs) {
+                var videoCodec = codecs[1].split(',').map(function (value) { return value.trim(); })
+                    .find(function (value) { return /^(avc[13]|hev1|hvc1|av01|vp0?9)/i.test(value); });
+                if (!videoCodec && !resolution && /^(mp4a|ac-3|ec-3|opus)/i.test(codecs[1])) continue;
+                if (videoCodec && mse && mse.isTypeSupported &&
+                    !mse.isTypeSupported('video/mp4; codecs="' + videoCodec + '"')) continue;
+            }
+            var pixels = resolution ? Number(resolution[1]) * Number(resolution[2]) : 0;
+            var rate = bandwidth ? Number(bandwidth[1]) : 0;
+            if (!best || pixels > best.pixels || (pixels === best.pixels && rate > best.rate)) {
+                best = {uri: line, pixels: pixels, rate: rate};
             }
         }
-        return '';
+        return best ? authenticatedFragmentUrl(null, new URL(best.uri, baseUrl).href, cacheStream) : '';
     }
 
     function parseMediaPlaylist(text, playlistUrl) {
@@ -1845,16 +1836,41 @@
 
     function waitForRetry(milliseconds, signal) {
         return new Promise(function (resolve, reject) {
-            var timer = setTimeout(resolve, milliseconds);
-            if (signal) {
-                signal.addEventListener('abort', function () {
-                    clearTimeout(timer);
-                    var error = new Error('Aborted');
-                    error.name = 'AbortError';
-                    reject(error);
-                }, {once: true});
+            var timer = setTimeout(function () {
+                if (signal) signal.removeEventListener('abort', abort);
+                resolve();
+            }, milliseconds);
+            function abort() {
+                clearTimeout(timer);
+                reject(new DOMException('已取消缓存', 'AbortError'));
             }
+            if (signal && signal.aborted) abort();
+            else if (signal) signal.addEventListener('abort', abort, {once: true});
         });
+    }
+
+    async function readClipResource(response, entry, remaining) {
+        var expected = entry.rangeEnd - entry.rangeStart;
+        var length = Number(response.headers.get('Content-Length'));
+        function rejectBody(message) {
+            if (response.body) response.body.cancel().catch(function () {});
+            throw new Error(message);
+        }
+        if (expected > 0) {
+            // A server ignoring Range could send the entire movie for
+            // every fragment. Reject before allocating its ArrayBuffer.
+            var range = response.headers.get('Content-Range');
+            var match = range && /^bytes (\d+)-(\d+)\/(?:\d+|\*)$/i.exec(range);
+            if (response.status !== 206 || (range && (!match ||
+                Number(match[1]) !== entry.rangeStart || Number(match[2]) + 1 !== entry.rangeEnd))) {
+                rejectBody('服务器没有返回指定的分片范围');
+            }
+        }
+        if (length > remaining || expected > remaining) rejectBody('片段超过当前内存上限');
+        var data = await response.arrayBuffer();
+        if (expected > 0 && data.byteLength !== expected) throw new Error('分片字节范围响应不完整');
+        if (entry.resourceType === 'key' && data.byteLength !== 16) throw new Error('AES-128 密钥长度不正确');
+        return data;
     }
 
     async function fetchClipFragment(
@@ -1911,6 +1927,7 @@
                 if (response.ok) {
                     break;
                 }
+                if (response.body) response.body.cancel().catch(function () {});
                 diagnosticLog('clip-fragment-fetch-retry', {
                     url: diagnosticSafeUrl(entry.url),
                     status: response.status,
@@ -1923,19 +1940,8 @@
                 }
                 await waitForRetry(Math.min(2000, 250 * Math.pow(2, attempt)), signal);
             }
-            var data = await response.arrayBuffer();
+            var data = await readClipResource(response, entry, slot.mediaCacheLimitBytes - slot.mediaCacheBytes);
             if (signal && signal.aborted) throw new DOMException('已取消缓存', 'AbortError');
-            if (entry.rangeEnd > entry.rangeStart) {
-                if (response.status === 200) {
-                    data = data.slice(entry.rangeStart, entry.rangeEnd);
-                }
-                if (data.byteLength !== entry.rangeEnd - entry.rangeStart) {
-                    throw new Error('分片字节范围响应不完整');
-                }
-            }
-            if (entry.resourceType === 'key' && data.byteLength !== 16) {
-                throw new Error('AES-128 密钥长度不正确');
-            }
             slot.cacheNetworkLoads = (slot.cacheNetworkLoads || 0) + 1;
             if (!putMediaCache(slot, entry.key, data, {
                 url: entry.url,
@@ -2088,6 +2094,10 @@
                 if (playRequested || settled) {
                     return;
                 }
+                if (slot.userPaused) {
+                    finish();
+                    return;
+                }
                 playRequested = true;
                 diagnosticLog('clip-play-request-after-buffer', {
                     state: diagnosticSlotState(slot)
@@ -2162,7 +2172,7 @@
     }
 
     function restartSegmentLoop(slot) {
-        if (!slot.activeSegment || slot.loopSeeking) {
+        if (!slot.activeSegment || slot.loopSeeking || slot.userPaused || slot.switchingStream || slot.stopped) {
             return;
         }
         diagnosticLog('loop-seek-start', {
@@ -2238,27 +2248,36 @@
     }
 
     function stopActiveEncoding(slot, stream, keepalive) {
-        var url = new URL(slot.endpoints.stopEncoding, location.href);
-        var playSessionId = stream && stream.playSessionId;
-        if (playSessionId) {
-            url.searchParams.set('PlaySessionId', playSessionId);
+        if (!stream || stream.playMethod !== 'Transcode' || !stream.playSessionId) {
+            return Promise.resolve();
         }
-        return fetch(url.href, {
+        if (encodingStops.has(stream)) return encodingStops.get(stream);
+        var url = new URL(slot.endpoints.stopEncoding, location.href);
+        url.searchParams.set('PlaySessionId', stream.playSessionId);
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(); }, 8000);
+        var stop = fetch(url.href, {
             method: 'POST',
+            signal: controller.signal,
             keepalive: !!keepalive
         }).then(function (response) {
             if (!response.ok) {
                 throw new Error('停止转码 HTTP ' + response.status);
             }
-        });
+        }).catch(function (error) {
+            encodingStops.delete(stream);
+            throw error;
+        }).finally(function () { clearTimeout(timer); });
+        encodingStops.set(stream, stop);
+        return stop;
     }
 
-    function canReuseClip(slot, segment, quality) {
+    function canReuseClip(slot, segment) {
         var offline = slot.clipOfflinePlaylist;
         if (!offline || slot.clipCacheLoading || !slot.clipCacheReady || !slot.mediaCacheEnabled ||
             slot.switchingStream || slot.recoveringCache || !slot.clipCacheProtectedKeys ||
             slot.video.error || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'media-error' ||
-            slot.stream.clipQuality !== quality || !slot.clipCacheWindow) return false;
+            !slot.clipCacheWindow) return false;
         // Keep a complete keyframe/decode margin around the new seek. At
         // either end of the source no extra fragments exist to fetch.
         var margin = slot.clipCacheWindow.guardSeconds / 2;
@@ -2276,8 +2295,7 @@
         if (!segment || slot.stopped) {
             return;
         }
-        var quality = settings.clipCacheQuality;
-        if (canReuseClip(slot, segment, quality)) {
+        if (canReuseClip(slot, segment)) {
             cancelLoopSeek(slot);
             seekExact(slot.video, segment.startMs);
             slot.video.play().catch(function () {});
@@ -2305,7 +2323,7 @@
         releaseMediaCache(slot);
         slot.forceClipCache = false;
         var direct = slot.directStream && !slot.directPlaybackFailed && slot.directStream;
-        if (wasOffline || (direct && !streamMatches(slot.stream, direct))) {
+        if (wasOffline || slot.restartHls || (direct && !streamMatches(slot.stream, direct))) {
             try {
                 // A frozen playlist's session no longer exists on Emby.
                 // Detach it before seeking outside the cached interval.
@@ -2337,7 +2355,7 @@
         var aligned = /[?&]AllowVideoStreamCopy=false(?:&|$)/i.test(cacheTemplate.url) &&
             /[?&]VideoCodec=h264(?:&|$)/i.test(cacheTemplate.url);
         var sessionWindow = clipCacheWindow(slot, segment, currentLevelDetails(slot), aligned);
-        var cacheStream = createClipCacheStream(slot, sessionWindow, quality);
+        var cacheStream = createClipCacheStream(slot, sessionWindow);
         if (!cacheStream) {
             showToast('无法创建独立的片段缓存会话。', 4800);
             return;
@@ -2383,7 +2401,7 @@
             if (required.start < sessionWindow.start) {
                 await stopActiveEncoding(slot, cacheStream).catch(function () {});
                 if (slot.clipCacheGeneration !== generation || slot.activeSegment !== segment) return;
-                cacheStream = createClipCacheStream(slot, required, quality);
+                cacheStream = createClipCacheStream(slot, required);
                 slot.clipCacheStream = cacheStream;
                 planResult = await waitForClipFragmentPlan(slot, segment, cacheStream, required, controller.signal);
                 if (slot.clipCacheGeneration !== generation || slot.activeSegment !== segment) return;
@@ -2473,6 +2491,12 @@
                 return;
             }
             slot.clipCacheReady = true;
+            // A slow cleanup response must not prevent immediate local reuse.
+            slot.clipCacheLoading = false;
+            slot.clipCacheController = null;
+            slot.clipCacheStream = null;
+            setSegmentCacheLabel(slot, '✓ 内存', '当前片段已完整缓存到内存');
+            showTransientPlaybackStatus(slot, 'memory-ready', '内存片段已就绪');
             cacheStage = '停止服务器转码';
             var stopEncodingWarning = '';
             try {
@@ -2490,15 +2514,14 @@
                 return;
             }
             cacheStage = '启动内存循环';
-            slot.clipCacheLoading = false;
-            slot.clipCacheController = null;
-            slot.clipCacheStream = null;
             diagnosticLog('clip-cache-ready', {
                 bytes: slot.clipCacheBytes,
                 stopEncodingWarning: stopEncodingWarning,
                 state: diagnosticSlotState(slot)
             });
-            if (web && slot.video.paused) {
+            if (slot.userPaused) {
+                showTransientPlaybackStatus(slot, 'memory-ready', '内存片段已就绪 · 已暂停');
+            } else if (web && slot.video.paused) {
                 setPlaybackStatus(slot, 'tap-to-play', '片段已缓冲，轻触画面播放');
             } else {
                 showTransientPlaybackStatus(slot, 'memory-ready', '内存片段已就绪 · ' +
@@ -2566,10 +2589,10 @@
     }
 
     function loadThumbnails(slot) {
-        slot.chapters = (slot.item.Chapters || []).slice().sort(function (a, b) {
+        slot.chapters = (Array.isArray(slot.item.Chapters) ? slot.item.Chapters : []).slice().sort(function (a, b) {
             return Number(a.StartPositionTicks) - Number(b.StartPositionTicks);
         });
-        return fetch(slot.endpoints.thumbnailSet).then(function (response) {
+        return fetch(slot.endpoints.thumbnailSet, {signal: slot.metadataController.signal}).then(function (response) {
             if (!response.ok) {
                 throw new Error('HTTP ' + response.status);
             }
@@ -2632,8 +2655,9 @@
 
     function resumeFinishedSlot(slot) {
         // Seeking after the end clears video.ended, so check membership instead.
-        if (web && slot.stopped && slots.get(slot.id) === slot) {
+        if (slot.stopped && slots.get(slot.id) === slot) {
             slot.stopped = false;
+            slot.restartHls = isHlsStream(slot.stream);
             slot.startReported = false;
             startProgressTimer(slot);
             startSegmentBoundaryMonitor(slot);
@@ -2642,11 +2666,12 @@
 
     function requestUserPlayback(slot) {
         resumeFinishedSlot(slot);
-        if (web && !slot.stopped && !slot.switchingStream &&
-            (slot.video.error || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'network-stalled')) {
-            var resumeMs = slot.activeSegment ? slot.activeSegment.startMs : slot.video.currentTime * 1000;
+        slot.userPaused = false;
+        if (!slot.stopped && !slot.switchingStream &&
+            (slot.restartHls || slot.video.error || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'network-stalled')) {
+            var resumeMs = slot.activeSegment ? slot.activeSegment.startMs :
+                (slot.video.ended ? 0 : slot.video.currentTime * 1000);
             cancelLoopSeek(slot);
-            setPlaybackStatus(slot, 'reconnecting', '正在重新连接…');
             if (isHlsStream(slot.stream)) {
                 // Do not try to resume a failed or expired transcode.
                 restoreOnlinePlayback(slot, '正在重新连接…', resumeMs).catch(function () {
@@ -2654,6 +2679,7 @@
                 });
                 return;
             }
+            setPlaybackStatus(slot, 'reconnecting', '正在重新连接…');
             // A native WebKit video may be back in HAVE_NOTHING after a stalled
             // seek. Restore its position only after the new metadata arrives.
             attachStream(slot, slot.stream, resumeMs / 1000);
@@ -2717,7 +2743,9 @@
         tile.setAttribute('aria-label', displayName(slot.item));
         var video = document.createElement('video');
         video.controls = false;
-        video.autoplay = true;
+        // attachStream requests play after the initial seek. Native autoplay
+        // could fire earlier, including during a paused switch to cached HLS.
+        video.autoplay = false;
         if (touchPlayer) { video.defaultMuted = true; }
         video.muted = true;
         video.playsInline = true;
@@ -2864,6 +2892,7 @@
             if (video.paused) {
                 requestUserPlayback(slot);
             } else {
+                slot.userPaused = true;
                 video.pause();
             }
         });
@@ -2878,15 +2907,16 @@
             }) || null;
             if (slot.activeSegment) {
                 resumeFinishedSlot(slot);
+                slot.userPaused = false;
                 if ((settings.mediaCacheMode === 'off' || !canCache() ||
                     !isHlsStream(slot.cacheStreamTemplate)) && !slot.clipOfflinePlaylist && !slot.clipCacheLoading) {
                     // Reuse the active online session, including native Safari HLS.
-                    seekExact(video, slot.activeSegment.startMs);
+                    if (!slot.restartHls) seekExact(video, slot.activeSegment.startMs);
                     requestUserPlayback(slot);
                     setSegmentCacheLabel(slot, '在线', '正在在线循环');
                 } else if (settings.mediaCacheMode === 'off') {
                     restoreOnlinePlayback(slot, '正在恢复在线循环…', slot.activeSegment.startMs)
-                        .then(function () { video.play().catch(function () {}); })
+                        .then(function () { if (!slot.userPaused) video.play().catch(function () {}); })
                         .catch(function (error) { showToast(error.message, 4800); });
                 } else {
                     cacheActiveSegment(slot);
@@ -3074,7 +3104,7 @@
             } else {
                 // WebKit can report ended=true and paused=false, then silently
                 // resume when the user drags the seek slider back.
-                if (web && !video.paused) { video.pause(); }
+                if (!video.paused) { video.pause(); }
                 reportStopped(slot);
             }
         });
@@ -3136,14 +3166,12 @@
             });
             return new Promise(function (resolve, reject) {
                 var settled = false;
-                if (web) {
-                    slot.cancelHlsAttach = function () {
-                        if (!settled) {
-                            settled = true;
-                            reject(new DOMException('已取消加载视频', 'AbortError'));
-                        }
-                    };
-                }
+                slot.cancelHlsAttach = function () {
+                    if (!settled) {
+                        settled = true;
+                        reject(new DOMException('已取消加载视频', 'AbortError'));
+                    }
+                };
                 hls.on(Hls.Events.MANIFEST_PARSED, function (event, data) {
                     diagnosticLog('hls-manifest-parsed', {
                         levels: data && data.levels ? data.levels.length : 0,
@@ -3160,7 +3188,7 @@
                     // for play() to resolve; that promise can remain pending
                     // until HLS has buffered the selected time position.
                     resolve();
-                    if (slot.forceClipCache) {
+                    if (slot.forceClipCache || slot.userPaused) {
                         diagnosticLog('hls-play-deferred-for-clip-cache', {
                             startPosition: hlsConfig.startPosition,
                             state: diagnosticSlotState(slot)
@@ -3279,7 +3307,7 @@
         var started = false;
 
         function requestPlay() {
-            if (slot.stopped || slot.stream && !streamMatches(slot.stream, stream)) {
+            if (slot.userPaused || slot.stopped || slot.stream && !streamMatches(slot.stream, stream)) {
                 return;
             }
             var playPromise;
@@ -3354,7 +3382,11 @@
             throw new Error('当前版本最多同时播放 ' + MAX_SLOTS + ' 个视频。');
         }
         if (slots.has(payload.requestId) || Array.from(slots.values()).some(function (slot) {
-            return String(slot.item.Id) === String(payload.item.Id);
+            // Different configured Emby servers can assign the same item ID.
+            if (String(slot.item.Id) !== String(payload.item.Id)) return false;
+            var first = new URL(slot.endpoints.reportStart, location.href);
+            var second = new URL(payload.endpoints.reportStart, location.href);
+            return first.origin === second.origin && first.pathname.toLowerCase() === second.pathname.toLowerCase();
         })) {
             throw new Error('这个视频已经在多画面窗口中。');
         }
@@ -3368,6 +3400,9 @@
         var selectedStream = directStream || cacheStream;
         var slot = Object.assign({}, payload, {
             id: payload.requestId,
+            metadataController: new AbortController(),
+            userPaused: false,
+            restartHls: false,
             stream: selectedStream,
             directStream: directStream,
             cacheStream: cacheStream,
@@ -3432,11 +3467,11 @@
         notifyPlayerChange();
         var initialStartSeconds = slot.startPositionMs / 1000;
         slot.startPositionMs = 0;
-        return Promise.all([
-            attachStream(slot, slot.stream, initialStartSeconds),
-            loadSegments(slot),
-            loadThumbnails(slot)
-        ])
+        // Optional metadata can be much slower than playback, especially
+        // while Emby generates previews. It must not block the next pane.
+        loadThumbnails(slot);
+        slot.segmentsReady = loadSegments(slot).catch(function () {});
+        return attachStream(slot, slot.stream, initialStartSeconds)
             .then(function () {
                 if (slot.stopped) { return; }
                 startProgressTimer(slot);
@@ -3450,6 +3485,7 @@
                 }, 2000);
                 showToast('已加入：' + displayName(slot.item));
             }).catch(function (error) {
+                if (error.name === 'AbortError' && slot.stopped && !slots.has(slot.id)) return;
                 diagnosticLog('slot-add-failed', {
                     error: diagnosticError(error),
                     state: diagnosticSlotState(slot)
@@ -3482,17 +3518,20 @@
                 var key = keys[i];
                 var envelope = all[key];
                 var payload = envelope.payload || envelope;
+                var result = {type: 'EMBY_MULTIWINDOW_JOIN_RESULT', requestId: payload.requestId, ok: false};
                 try {
                     await addPayload(payload);
+                    result.ok = slots.has(payload.requestId) && !slots.get(payload.requestId).stopped;
+                    if (!result.ok) result.error = '多画面已关闭。';
                 } catch (error) {
-                    console.error('[Emby Multi Window]', error);
-                    showToast(error.message || '加入视频失败。', 5200);
-                    var rejected = payload;
-                    if (rejected && rejected.endpoints && rejected.endpoints.stopEncoding) {
-                        fetch(rejected.endpoints.stopEncoding, {method: 'POST'})
-                            .catch(function () {});
-                    }
+                    result.error = error.message || '加入视频失败。';
+                    showToast(result.error, 5200);
                 } finally {
+                    // addPayload cleans up any attached stream on failure.
+                    // Rejected duplicates never started a transcode.
+                    if (payload.confirmJoin) {
+                        await chrome.runtime.sendMessage(result).catch(function () {});
+                    }
                     await chrome.storage.session.remove(key);
                 }
             }
@@ -3544,9 +3583,6 @@
             );
             revealControls();
         }
-        if (area === 'sync' && changes.clipCacheQuality) {
-            settings.clipCacheQuality = clipQuality(changes.clipCacheQuality.newValue);
-        }
         if (area === 'sync' && changes.mediaCacheMode) {
             settings.mediaCacheMode = changes.mediaCacheMode.newValue === 'off' ?
                 'off' : 'memory';
@@ -3567,7 +3603,8 @@
             slots.forEach(function (slot) {
                 slot.mediaCacheLimitBytes =
                     settings.mediaCacheLimitMb * 1024 * 1024;
-                if (!trimMediaCache(slot, slot.clipCacheProtectedKeys) && slot.clipCacheReady) {
+                if (!trimMediaCache(slot, slot.clipCacheProtectedKeys) &&
+                    (slot.clipCacheReady || slot.clipCacheLoading)) {
                     restoreOnlinePlayback(slot, '缓存超过新容量上限 · 正在恢复在线播放…')
                         .catch(function (error) { showToast(error.message, 4800); });
                 }
@@ -3703,7 +3740,6 @@
         controlsIdleSeconds: DEFAULT_CONTROLS_IDLE_MS / 1000,
         playerLayout: 'grid',
         mediaCacheMode: web ? 'off' : 'memory',
-        clipCacheQuality: 'source',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB,
         mediaCacheLimitVersion: 0
     }).then(function (stored) {
@@ -3734,7 +3770,6 @@
         updateGrid();
         settings.mediaCacheMode = stored.mediaCacheMode === 'off' ?
             'off' : 'memory';
-        settings.clipCacheQuality = clipQuality(stored.clipCacheQuality);
         settings.mediaCacheLimitMb = clampMediaCacheLimit(migratedLimit);
         return migration;
     });

@@ -11,6 +11,7 @@ var DEFAULT_ALLOWED_SITES = [
     'http://192.168.8.10:8096'
 ];
 var creatingPlayerWindow = null;
+var pendingJoins = new Map();
 
 function pendingKey(requestId) {
     return PENDING_PREFIX + requestId;
@@ -96,22 +97,43 @@ async function ensurePlayerWindow() {
     return creatingPlayerWindow;
 }
 
+function finishJoin(requestId, result) {
+    var wait = pendingJoins.get(requestId);
+    if (!wait) return;
+    pendingJoins.delete(requestId);
+    clearTimeout(wait.timer);
+    wait.resolve(result);
+}
+
 async function queueVideo(payload) {
     var targetWindow = payload.openInNewWindow ?
         await createPlayerWindow() :
         await ensurePlayerWindow();
     var requestId = payload.requestId;
-    await chrome.storage.session.set({
-        [pendingKey(requestId)]: {
-            targetWindowId: targetWindow.id,
-            payload: payload
-        }
+    var joined = payload.confirmJoin && new Promise(function (resolve) {
+        var timer = setTimeout(function () {
+            finishJoin(requestId, {ok: false, error: '多画面窗口没有确认加入，原视频继续播放。'});
+            chrome.storage.session.remove(pendingKey(requestId)).catch(function () {});
+        }, 25000);
+        pendingJoins.set(requestId, {windowId: targetWindow.id, resolve: resolve, timer: timer});
     });
+    try {
+        await chrome.storage.session.set({
+            [pendingKey(requestId)]: {
+                targetWindowId: targetWindow.id,
+                payload: payload
+            }
+        });
+    } catch (error) {
+        finishJoin(requestId, {ok: false});
+        throw error;
+    }
     chrome.runtime.sendMessage({
         type: 'EMBY_MULTIWINDOW_QUEUE_UPDATED',
         requestId: requestId,
         targetWindowId: targetWindow.id
     }).catch(function () {});
+    return joined || {ok: true};
 }
 
 function siteMatches(pageUrl, configuredSite) {
@@ -174,10 +196,17 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
         });
         return true;
     }
+    if (message.type === 'EMBY_MULTIWINDOW_JOIN_RESULT') {
+        var wait = pendingJoins.get(message.requestId);
+        if (wait && sender.tab && sender.tab.windowId === wait.windowId &&
+            sender.url === chrome.runtime.getURL('player.html')) {
+            finishJoin(message.requestId, {ok: message.ok === true, error: message.error});
+        }
+        sendResponse({ok: true});
+        return true;
+    }
     if (message.type === 'EMBY_MULTIWINDOW_ADD' && message.payload) {
-        queueVideo(message.payload).then(function () {
-            sendResponse({ok: true});
-        }).catch(function (error) {
+        queueVideo(message.payload).then(sendResponse).catch(function (error) {
             sendResponse({
                 ok: false,
                 error: error && error.message ? error.message : '无法打开多画面窗口。'
@@ -220,6 +249,9 @@ chrome.windows.onBoundsChanged.addListener(async function (windowInfo) {
 });
 
 chrome.windows.onRemoved.addListener(async function (windowId) {
+    pendingJoins.forEach(function (wait, id) {
+        if (wait.windowId === windowId) finishJoin(id, {ok: false, error: '多画面窗口已关闭。'});
+    });
     var state = await getWindowState();
     if (!state.ids.includes(windowId)) {
         return;

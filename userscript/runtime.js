@@ -10,6 +10,9 @@ function newId() {
 const playerId = new URL(location.href).searchParams.get('embyMultiWindowId') || newId();
 const mode = new URL(location.href).searchParams.get('embyMultiWindow');
 const localWindows = new Map();
+const pendingJoins = new Map();
+const joinTimeoutMs = 25000;
+const requestKey = id => namespace + 'request.embyMultiWindow.pending.' + id;
 let workerUrl = null;
 let entryActivated = false;
 
@@ -35,25 +38,41 @@ function popupUrl(kind, id) {
     url.hash = '';
     return url.href;
 }
+
+function playerAvailable(id) {
+    if (!id) { return false; }
+    const popup = localWindows.get(id);
+    if (popup && popup.closed) {
+        localWindows.delete(id);
+        GM_deleteValue(namespace + 'window.' + id);
+        return false;
+    }
+    const entry = getStored('window.' + id, null);
+    // An open local tab can have its heartbeat throttled in the background.
+    // A missing record means pagehide ran (e.g. the player navigated away).
+    return !!entry && ((popup && !entry.opening) || Date.now() - entry.seen < 15000);
+}
+
 function prepareWindow(newWindow, kind = 'player') {
     const active = getStored('activePlayer', null);
-    const existing = active && getStored('window.' + active, null);
-    const reusable = kind === 'player' && !newWindow && existing &&
-        Date.now() - existing.seen < 15000;
-    if (reusable) {
+    if (kind === 'player' && !newWindow && playerAvailable(active)) {
         const popup = localWindows.get(active);
-        if (popup && !popup.closed) { popup.focus(); }
+        if (popup) { popup.focus(); }
         else { setStored('focusSignal', {id: active, nonce: newId()}); }
         return active;
     }
-    const id = reusable ? active : newId();
+    const id = newId();
     const settings = readSettings();
     // Called synchronously by the click handler, before PlaybackInfo awaits.
     const popup = window.open(popupUrl(kind, id), 'emby-multiwindow-' + id,
         'popup=yes,width=' + (settings.windowWidth || 1100) + ',height=' + (settings.windowHeight || 720));
     if (!popup) { throw new Error('弹窗被拦截，请允许此 Emby 网站打开弹窗。'); }
-    localWindows.set(id, popup);
-    if (kind === 'player') { setStored('activePlayer', id); }
+    if (kind === 'player') {
+        // Reserve the id before the first heartbeat, including for other tabs.
+        localWindows.set(id, popup);
+        setStored('window.' + id, {seen: Date.now(), origin: location.origin, opening: true});
+        setStored('activePlayer', id);
+    }
     popup.focus();
     return id;
 }
@@ -134,7 +153,14 @@ function storageArea(kind) {
             setStored('settings', Object.assign({}, readSettings(), values));
         },
         async remove(keys) {
-            for (const key of Array.isArray(keys) ? keys : [keys]) {
+            const names = Array.isArray(keys) ? keys : [keys];
+            if (kind === 'sync') {
+                const settings = Object.assign({}, readSettings());
+                for (const key of names) { delete settings[key]; }
+                setStored('settings', settings);
+                return;
+            }
+            for (const key of names) {
                 // Every queued request is a distinct GM key, avoiding read/modify/write races.
                 GM_deleteValue(namespace + 'request.' + key);
             }
@@ -157,6 +183,18 @@ const chrome = {
             if (message.type === 'EMBY_MULTIWINDOW_NEW_PLAYER') {
                 return {ok: true, windowId: prepareWindow(true)};
             }
+            if (message.type === 'EMBY_MULTIWINDOW_JOIN_RESULT' && mode === 'player') {
+                const requestId = message.requestId;
+                const request = GM_getValue(requestKey(requestId));
+                // Only the assigned player may acknowledge a still-queued handoff.
+                if (request?.targetWindowId !== playerId || request.payload?.confirmJoin !== true) return;
+                const ok = message.ok === true;
+                const reason = typeof message.error === 'string' ? message.error : '';
+                const error = ok ? '' : reason && !/https?:\/\/|api[_-]?key|token|bearer\s/i.test(reason)
+                    ? reason : '多画面窗口未能加入影片。';
+                setStored('joinResult', {requestId, ok, error});
+                return;
+            }
             throw new Error('未知窗口消息');
         }
     }
@@ -168,7 +206,8 @@ chrome.storage.session.get = async () => {
     for (const key of GM_listValues()) {
         if (!key.startsWith(namespace + 'request.')) { continue; }
         const envelope = GM_getValue(key);
-        if (!envelope || Date.now() - envelope.created > 120000) {
+        const maxAge = envelope?.payload?.confirmJoin === true ? joinTimeoutMs : 120000;
+        if (!envelope || Date.now() - envelope.created > maxAge) {
             const stopUrl = envelope && envelope.payload && envelope.payload.endpoints && envelope.payload.endpoints.stopEncoding;
             if (stopUrl) { gmFetch(stopUrl, {method: 'POST'}).catch(() => {}); }
             GM_deleteValue(key); continue;
@@ -188,10 +227,39 @@ GM_addValueChangeListener(namespace + 'settings', (_, oldValue = {}, newValue = 
     if (changes.allowedSites) { activateEntry(); }
 });
 
+function reportJoin(requestId, ok, error) {
+    window.postMessage({source: 'emby-multiwindow-extension', type: 'ADD_VIDEO_RESULT',
+        requestId, ok, error}, location.origin);
+}
+
+function finishJoin(requestId, ok, error) {
+    if (!pendingJoins.has(requestId)) return;
+    clearTimeout(pendingJoins.get(requestId));
+    pendingJoins.delete(requestId);
+    GM_deleteValue(requestKey(requestId));
+    if (getStored('joinResult', null)?.requestId === requestId) GM_deleteValue(namespace + 'joinResult');
+    reportJoin(requestId, ok, error);
+}
+
+// One listener per page, regardless of the number of transfers. An enqueue is
+// enough for detail-page requests, but the original player must wait for addPayload.
+GM_addValueChangeListener(namespace + 'joinResult', (_, oldValue, result) => {
+    if (result) finishJoin(result.requestId, result.ok === true, result.error);
+});
+
 function queuePayload(payload) {
     const id = payload.targetPlayerId || prepareWindow(!!payload.openInNewWindow);
-    const key = 'embyMultiWindow.pending.' + payload.requestId;
-    GM_setValue(namespace + 'request.' + key, {targetWindowId: id, payload, created: Date.now()});
+    // PlaybackInfo may finish after the reserved window was closed. Returning
+    // success here would incorrectly pause the original Emby video.
+    if (!playerAvailable(id)) { throw new Error('多画面窗口已关闭或连接超时，请重新添加。'); }
+    const requestId = payload.requestId;
+    if (payload.confirmJoin === true) {
+        if (pendingJoins.has(requestId)) return;
+        pendingJoins.set(requestId, setTimeout(() => {
+            finishJoin(requestId, false, '等待多画面窗口确认超时，请重试。');
+        }, joinTimeoutMs));
+    }
+    GM_setValue(requestKey(requestId), {targetWindowId: id, payload, created: Date.now()});
     GM_setValue(namespace + 'queueSignal', {id, nonce: newId()});
 }
 GM_addValueChangeListener(namespace + 'queueSignal', (_, oldValue, signal) => {
@@ -290,11 +358,11 @@ function activateEntry() {
             data.source !== 'emby-multiwindow-page' || data.type !== 'ADD_VIDEO' || !data.payload) { return; }
         try {
             queuePayload(data.payload);
-            window.postMessage({source: 'emby-multiwindow-extension', type: 'ADD_VIDEO_RESULT',
-                requestId: data.payload.requestId, ok: true}, location.origin);
+            if (data.payload.confirmJoin !== true) reportJoin(data.payload.requestId, true);
         } catch (error) {
-            window.postMessage({source: 'emby-multiwindow-extension', type: 'ADD_VIDEO_RESULT',
-                requestId: data.payload.requestId, ok: false, error: error.message}, location.origin);
+            const requestId = data.payload.requestId;
+            if (pendingJoins.has(requestId)) finishJoin(requestId, false, error.message);
+            else reportJoin(requestId, false, error.message);
         }
     });
     GM_addStyle(ENTRY_CSS);

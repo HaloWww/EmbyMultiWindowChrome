@@ -6,7 +6,7 @@
     const listeners = new Set();
     const defaults = {
         controlsIdleSeconds: 2.5, previewWidth: 240, mediaCacheMode: 'off',
-        mediaCacheLimitMb: 128, clipCacheQuality: 'source'
+        mediaCacheLimitMb: 128
     };
     function read(key, persistent = true) {
         try {
@@ -21,8 +21,12 @@
             return true;
         } catch (_) { return false; }
     }
-    const preferences = {...defaults, ...read('settings')};
-    if (!['1080', '720'].includes(preferences.clipCacheQuality)) preferences.clipCacheQuality = 'source';
+    const savedSettings = read('settings');
+    if (savedSettings && Object.hasOwn(savedSettings, 'clipCacheQuality')) {
+        delete savedSettings.clipCacheQuality;
+        write('settings', savedSettings);
+    }
+    const preferences = {...defaults, ...savedSettings};
     function changeSettings(values) {
         Object.assign(preferences, values);
         write('settings', preferences);
@@ -64,7 +68,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.3.0',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.3.1',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -525,18 +529,10 @@
         $(key).value = preferences[key];
         $(key).onchange = () => changeSettings({[key]: Number($(key).value)});
     }
-    function renderCacheQuality() {
-        $('clipCacheQuality').disabled = $('cache').disabled || !Number($('cache').value);
-    }
-    $('clipCacheQuality').value = preferences.clipCacheQuality;
-    $('clipCacheQuality').onchange = () => {
-        if (!$('clipCacheQuality').disabled) changeSettings({clipCacheQuality: $('clipCacheQuality').value});
-    };
     $('cache').value = preferences.mediaCacheMode === 'memory' ? preferences.mediaCacheLimitMb : 0;
     $('cache').onchange = () => {
         const limit = Number($('cache').value);
         changeSettings(limit ? {mediaCacheMode: 'memory', mediaCacheLimitMb: limit} : {mediaCacheMode: 'off'});
-        renderCacheQuality();
     };
     window.addEventListener('multiwindowchange', () => {
         if (client && !adding && !player.items().length && $('picker').hidden) openPicker();
@@ -556,7 +552,6 @@
             $('cache').disabled = true;
             $('cacheNote').textContent = '当前浏览器支持在线循环，无法使用内存缓存。';
         }
-        renderCacheQuality();
         connect();
     });
 })();
