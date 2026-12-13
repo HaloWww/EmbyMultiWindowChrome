@@ -7,7 +7,9 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'player.js'), 'utf8');
 const markers = [...source.matchAll(/^    (?:async )?function (\w+)\(/gm)];
 const names = ['canonicalMediaUrl', 'mediaCacheKey', 'shouldCacheLoaderContext', 'createMemoryLoaderClass',
     'failOfflineLoad', 'parseMediaPlaylist', 'rewritePlaylistUris', 'playlistResource', 'clipPlanDependencies',
-    'createOfflinePlaylist', 'fragmentMetadata', 'clipFragmentPlan', 'clipBufferSettings', 'createHlsConfig'];
+    'createOfflinePlaylist', 'fragmentMetadata', 'clipFragmentPlan', 'clipBufferSettings', 'createHlsConfig',
+    'clipCacheWindow', 'mediaDurationSeconds', 'canReuseClip', 'createClipCacheStream', 'clipQuality',
+    'limitClipQuality', 'isHlsStream', 'createPlaybackSessionId', 'planCoversWindow'];
 const code = names.map(name => {
     const index = markers.findIndex(match => match[1] === name);
     assert.ok(index >= 0, name);
@@ -23,6 +25,7 @@ class NetworkLoader {
     destroy() {}
 }
 const sandbox = {URL, ArrayBuffer, Map, Set, Number, Math, performance, queueMicrotask,
+    crypto: require('node:crypto'), CLIP_CACHE_MAX_GUARD_SECONDS: 60, CLIP_CACHE_GUARD_SECONDS: 30,
     location: {href: 'https://emby.example/web/index.html'}, console: {warn() {}},
     Hls: {DefaultConfig: {loader: NetworkLoader}}, chrome: {runtime: {getURL: name => name}},
     MSE_TARGET_BUFFER_BYTES: 48 * 1024 * 1024, diagnosticSafeUrl: value => value,
@@ -31,6 +34,44 @@ const sandbox = {URL, ArrayBuffer, Map, Set, Number, Math, performance, queueMic
 vm.createContext(sandbox);
 vm.runInContext(code, sandbox);
 (async () => {
+    const clip = {startMs: 80000, endMs: 90000};
+    const source = {item: {RunTimeTicks: 1800000000}, video: {}, cacheStreamTemplate: {
+        url: 'https://emby.example/master.m3u8?maxWidth=1600&MaxWidth=1920&VideoBitRate=8000000&startTimeTicks=0&playSessionId=test'
+    }};
+    const windowFor = (duration, aligned = true) => sandbox.clipCacheWindow(source, clip, {fragments: [{duration}]}, aligned);
+    const range = windowFor(3.003);
+    assert.deepEqual({...range}, {start: 68, end: 102, guardSeconds: 12});
+    assert.equal(windowFor(6).guardSeconds, 24);
+    assert.equal(windowFor(3, false).guardSeconds, 30);
+    assert.equal(windowFor(18).guardSeconds, 60);
+    const intro = sandbox.clipCacheWindow(source, {startMs: 2000, endMs: 5000}, null, true);
+    assert.deepEqual({...intro}, {start: 0, end: 17, guardSeconds: 12});
+    const stream = sandbox.createClipCacheStream(source, range, '1080');
+    const params = new URL(stream.url).searchParams;
+    assert.equal(params.get('MaxWidth'), '1600');
+    assert.equal(params.get('MaxHeight'), '1080');
+    assert.equal(params.get('VideoBitrate'), '8000000');
+    assert.equal(params.get('StartTimeTicks'), '680000000');
+    assert.equal(params.get('PlaySessionId'), stream.playSessionId);
+    assert.ok(!params.has('startTimeTicks') && !params.has('playSessionId') && !params.has('maxWidth'));
+    const smaller = new URL(sandbox.createClipCacheStream(source, range, '720').url).searchParams;
+    assert.equal(smaller.get('MaxWidth'), '1280');
+    assert.equal(smaller.get('MaxHeight'), '720');
+    assert.equal(smaller.get('VideoBitrate'), '6000000');
+    const restored = new URL(sandbox.createClipCacheStream(source, range).url).searchParams;
+    assert.equal(restored.get('VideoBitRate'), '8000000');
+    assert.ok(!restored.has('MaxHeight'));
+    assert.notEqual(restored.get('PlaySessionId'), stream.playSessionId);
+    const ready = {...source, stream, clipCacheWindow: range, clipOfflinePlaylist: range,
+        clipCacheProtectedKeys: new Set(['ts']), mediaCache: new Map([['ts', {}]]),
+        clipCacheReady: true, mediaCacheEnabled: true};
+    assert.ok(sandbox.canReuseClip(ready, clip, '1080'));
+    assert.ok(!sandbox.canReuseClip(ready, clip, '720'));
+    assert.ok(!sandbox.canReuseClip(ready, {...clip, endMs: 99000}, '1080'));
+    assert.ok(!sandbox.canReuseClip({...ready, playbackPhase: 'hls-fatal'}, clip, '1080'));
+    assert.ok(!sandbox.canReuseClip({...ready, video: {error: {code: 3}}}, clip, '1080'));
+    ready.mediaCache.clear();
+    assert.ok(!sandbox.canReuseClip(ready, clip, '1080'));
     const details = sandbox.parseMediaPlaylist([
         '#EXTM3U', '#EXT-X-VERSION:7', '#EXT-X-TARGETDURATION:6', '#EXT-X-MEDIA-SEQUENCE:10',
         '#EXT-X-DISCONTINUITY-SEQUENCE:2',

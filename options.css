@@ -8,7 +8,6 @@
 }
 
 body {
-    min-width: 520px;
     margin: 0;
     color: #eee;
     background: #111;
@@ -171,8 +170,18 @@ section {
     background: #222;
 }
 
-#cacheLimitRow.is-disabled {
+#cacheLimitRow.is-disabled,
+.cache-setting select:disabled {
     opacity: .42;
+}
+
+@media (max-width: 480px) {
+    main { margin-block: 20px; }
+    section { padding: 16px; }
+    .cache-setting { align-items: stretch; flex-direction: column; gap: 6px; }
+    .cache-setting select { min-width: 0; width: 100%; min-height: 42px; }
+    .site-note { overflow-wrap: anywhere; }
+    #saved { max-width: calc(100vw - 44px); }
 }
 
 #mediaCacheLimitMb {

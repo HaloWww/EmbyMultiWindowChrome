@@ -6,7 +6,7 @@
     }
     window.__embyMultiWindowLoaded = true;
 
-    var VERSION = '0.7.35';
+    var VERSION = '0.7.36';
     var READY_RETRY_MS = 700;
     var MODULE_ROOT = './modules/';
     var SEGMENT_STORAGE_KEY = 'embySegmentLoop.v1';

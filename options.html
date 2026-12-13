@@ -62,7 +62,7 @@
         <section>
             <h2>循环片段缓存</h2>
             <p class="explain cache-help">
-                普通播放始终优先直连，不会写入扩展缓存。选择循环片段后才会完整预取对应 HLS 分片，完成后停止服务器转码并从内存循环；关闭画面后立即释放该路缓存。
+                普通播放优先直连。开启内存缓存后，选择循环片段会在后台下载对应的 HLS 分片，完成后停止转码并从内存循环。关闭画面会释放该路缓存。
             </p>
             <div class="cache-setting">
                 <label for="mediaCacheMode">片段缓存方式</label>
@@ -71,6 +71,15 @@
                     <option value="off">关闭缓存，在线循环</option>
                 </select>
             </div>
+            <div class="cache-setting">
+                <label for="clipCacheQuality">缓存画质</label>
+                <select id="clipCacheQuality" aria-describedby="cacheQualityNote" disabled>
+                    <option value="source">沿用服务器上限</option>
+                    <option value="1080">最高 1080p · 12 Mbps</option>
+                    <option value="720">最高 720p · 6 Mbps</option>
+                </select>
+            </div>
+            <p class="site-note cache-help" id="cacheQualityNote">画质设置仅对下次选择片段时的后台缓存生效，不改变普通播放画质。</p>
             <div id="cacheLimitRow">
                 <div class="setting-head">
                     <label for="mediaCacheLimitMb">每路最大缓存</label>

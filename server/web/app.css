@@ -142,11 +142,12 @@ select option { background: #1b222b; }
 #selection button::after { position: absolute; top: 0; right: 0; content: "×"; color: white; background: #101419b8; width: 21px; line-height: 21px; border-radius: 0 0 0 8px; }
 #count { margin-right: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .shade { display: grid; place-items: center; background: #03070baf; z-index: 17; padding: max(env(safe-area-inset-top),16px) 16px max(env(safe-area-inset-bottom),16px); }
-.panel { width: min(100%, 410px); padding: 18px 22px; border: 1px solid var(--line); border-radius: 20px; background: #191f27; }
+.panel { width: min(100%, 410px); max-height: 100%; overflow-y: auto; padding: 18px 22px; border: 1px solid var(--line); border-radius: 20px; background: #191f27; }
 .panel header, .account, .panel label { justify-content: space-between; gap: 14px; padding: 8px 0; }
 .panel header { padding-top: 0; }
 .panel h2 { font-size: 20px; }
-.panel select { text-align: right; color: var(--accent); }
+.panel select { min-width: 0; text-align: right; color: var(--accent); }
+.panel select:disabled { opacity: .5; cursor: default; }
 .panel p { color: var(--muted); font-size: 13px; }
 .panel a { display: inline-block; margin: 20px 0; text-decoration: none; color: var(--accent); }
 .account { border-top: 1px solid var(--line); padding: 16px 0 0; }
@@ -176,6 +177,8 @@ select option { background: #1b222b; }
     #count { font-size: 13px; }
 }
 @media (max-width: 370px) {
+    .panel { padding: 14px; }
+    .panel label { flex-wrap: wrap; gap: 6px; }
     #watch svg { display: none; }
     #watch { padding-inline: 9px; font-size: 14px; }
 }

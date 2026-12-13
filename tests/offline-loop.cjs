@@ -47,7 +47,8 @@ const server = http.createServer((req, res) => {
     }
     if (url.pathname === '/segments') {
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify([{id: 'late', name: '晚起点长片段', startMs: 80000, endMs: 102000}])); return;
+        res.end(JSON.stringify([{id: 'late', name: '晚起点长片段', startMs: 80000, endMs: 102000},
+            {id: 'inner', name: '相邻短片段', startMs: 82000, endMs: 94000}])); return;
     }
     if (url.pathname === '/thumbnails') { res.end('{"Thumbnails":[]}'); return; }
     if (req.method === 'POST') { res.end('{"ok":true}'); return; }
@@ -138,7 +139,7 @@ function gmShim() {
                 window.loopCounts = Array(count).fill(0);
                 window.initialHits = [];
                 for (let i = 0; i < count; i++) {
-                    const cache = {url: base + `/hls/${kind}/main.m3u8?PlaySessionId=original-${i}`, isHls: true,
+                    const cache = {url: base + `/hls/${kind}/main.m3u8?PlaySessionId=original-${i}&AllowVideoStreamCopy=false&VideoCodec=h264`, isHls: true,
                         playSessionId: `original-${i}`, playMethod: 'Transcode'};
                     const direct = {url: base + '/original.mp4', isHls: false, playMethod: 'DirectPlay', playSessionId: `direct-${i}`};
                     await api.addPayload({requestId: `test-${i}`, item: {Id: `item-${i}`, Name: `真实媒体 ${i}`, RunTimeTicks: 1800000000},
@@ -183,6 +184,19 @@ function gmShim() {
             const afterStopMediaRequests = requests.slice(before).filter(request => request.path.startsWith('/hls/'));
             assert.equal(afterStopMediaRequests.length, 0, JSON.stringify(afterStopMediaRequests));
             assert.deepEqual(errors, []);
+            const reused = await page.evaluate(() => {
+                const slot = window.__embyMultiWindowCacheTest.getSlots()[0];
+                const original = slot.clipOfflinePlaylist;
+                for (const id of ['inner', 'late']) {
+                    slot.segmentSelect.value = id;
+                    slot.segmentSelect.dispatchEvent(new Event('change'));
+                    if (slot.activeSegment?.id !== id || slot.clipOfflinePlaylist !== original ||
+                        !slot.clipCacheReady || slot.clipCacheLoading) return false;
+                }
+                return {guard: slot.clipCacheWindow.guardSeconds, start: original.start, end: original.end};
+            });
+            assert.deepEqual(reused, {guard: 24, start: 54, end: 126});
+            assert.equal(requests.slice(before).filter(r => r.path.startsWith('/hls/')).length, 0);
             const seekTargets = await page.evaluate(() => {
                 const slot = window.__embyMultiWindowCacheTest.getSlots()[0];
                 const slider = slot.tile.querySelector('input[aria-label="播放进度"]');

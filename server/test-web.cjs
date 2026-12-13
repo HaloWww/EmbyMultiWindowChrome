@@ -240,15 +240,31 @@ async function run(engine) {
         await film(4).tap();
         await page.tap('#preferences');
         const cache = await page.isEnabled('#cache');
-        if (cache) await page.selectOption('#cache', '128');
+        assert.ok(await page.isDisabled('#clipCacheQuality'));
+        if (cache) {
+            await page.selectOption('#cache', '128');
+            await page.selectOption('#clipCacheQuality', '720');
+        }
         await page.tap('#done');
         await page.tap('#watch');
         await playing(1);
         await controls();
+        let capped = false, segments = 0;
+        page.on('request', request => {
+            const {pathname, searchParams: params} = new URL(request.url());
+            if (pathname.endsWith('/master.m3u8')) {
+                const within = (key, max) => Number(params.get(key)) > 0 && Number(params.get(key)) <= max;
+                capped ||= within('MaxHeight', 720) && within('MaxWidth', 1280) && within('VideoBitrate', 6000000);
+            }
+            if (pathname.endsWith('.ts')) segments++;
+        });
         await page.selectOption('.segments select', 's1');
         if (cache) {
             await page.waitForFunction(() => document.querySelector('video').src.startsWith('blob:') &&
                 document.querySelector('.segments select').selectedOptions[0].textContent.includes('内存'), null, {timeout: 35000});
+            assert.ok(capped, 'The clip transcode should honor the selected 720p cap');
+            assert.ok(segments > 0 && segments <= 8, 'Excessive prefetch for the 2–5 s clip: ' + segments);
+            console.log(engine, 'TS requests until ready:', segments);
         }
         await page.evaluate(() => {
             const video = document.querySelector('video');

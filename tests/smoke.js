@@ -783,9 +783,19 @@ const {chromium} = require('playwright');
                                 dataset: {}
                             }
                         };
+                        const cancelled = new AbortController();
+                        const interrupted = api.waitPlaybackReady(
+                            orderedSlot, {startMs: 1878161, endMs: 1983485}, cancelled.signal
+                        );
+                        cancelled.abort();
+                        const cancelledName = await interrupted.catch(error => error.name);
+                        if (cancelledName !== 'AbortError' || [...orderedCallbacks.values()].some(set => set.size)) {
+                            throw new Error('A cancelled clip left stale playback listeners');
+                        }
                         const orderedReadyPromise = api.waitPlaybackReady(
                             orderedSlot,
-                            {startMs: 1878161, endMs: 1983485}
+                            {startMs: 1878161, endMs: 1983485},
+                            new AbortController().signal
                         );
                         const orderedPlayedBeforeBuffer =
                             orderedPlayCalls > 0;
@@ -1115,6 +1125,20 @@ const {chromium} = require('playwright');
                     !await page.locator('#mediaCacheLimitMb').isVisible())) {
                 failures.push('options.html: media cache settings are not visible');
             } else if (pageName === 'options.html') {
+                const quality = page.locator('#clipCacheQuality');
+                if (!await quality.isEnabled() || await quality.inputValue() !== 'source') {
+                    failures.push('options.html: cache quality should preserve server defaults');
+                }
+                await quality.selectOption('1080');
+                await page.waitForFunction(async () =>
+                    (await chrome.storage.sync.get({clipCacheQuality: ''})).clipCacheQuality === '1080');
+                await page.selectOption('#mediaCacheMode', 'off');
+                if (!await quality.isDisabled()) failures.push('options.html: cache quality enabled without cache');
+                await page.selectOption('#mediaCacheMode', 'memory');
+                if (!await quality.isEnabled() || await quality.inputValue() !== '1080') {
+                    failures.push('options.html: cache quality was lost when re-enabling memory');
+                }
+                await quality.selectOption('source');
                 const cacheRange = await page.locator('#mediaCacheLimitMb')
                     .evaluate(element => ({
                         min: element.min,
