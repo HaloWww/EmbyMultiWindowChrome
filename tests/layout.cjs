@@ -186,6 +186,65 @@ async function assertGeometry(page, mode, count) {
     }
 }
 
+async function checkTouchLayout(page, base) {
+    await addVideos(page, base, 1);
+    const zoom = page.locator('.embyPortraitFitToggle').first();
+    await zoom.tap();
+    await page.locator('.embyPortraitFitClose:visible').tap();
+    // Check the real hit target without creating a second userscript popup.
+    await page.locator('#newWindow').tap({trial: true});
+    await page.tap('#fullscreen');
+    await page.waitForFunction(() => document.fullscreenElement?.id === 'stage');
+    await page.tap('#fullscreen');
+    await page.waitForFunction(() => !document.fullscreenElement);
+    // Different tap locations avoid invoking the double-tap fullscreen shortcut.
+    await page.touchscreen.tap(100, 300);
+    await page.locator('#stage.controls-hidden').waitFor();
+    await zoom.waitFor({state: 'hidden'});
+    await page.touchscreen.tap(290, 300);
+    await zoom.waitFor();
+    assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
+
+    await addVideos(page, base, 2);
+    const mute = page.locator('.tile .mute').first();
+    const muted = () => page.locator('.tile video').evaluateAll(v => v.map(el => el.muted));
+    assert.deepEqual(await muted(), [true, true]);
+    await mute.tap();
+    assert.deepEqual(await muted(), [false, true]);
+    await mute.tap();
+    assert.deepEqual(await muted(), [true, true]);
+
+    const tiles = page.locator('.tile');
+    const order = () => tiles.evaluateAll(nodes => nodes.map(tile => tile.getAttribute('aria-label')));
+    const before = await order();
+    const center = async locator => {
+        const box = await locator.boundingBox();
+        return {x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2)};
+    };
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, ...points) => cdp.send('Input.dispatchTouchEvent', {
+        type, touchPoints: points.map((point, id) => ({...point, id}))
+    });
+    const {x, y} = await center(tiles.first());
+    await touch('touchStart', {x: x - 30, y}, {x: x + 30, y});
+    await touch('touchMove', {x: x - 60, y}, {x: x + 60, y});
+    await touch('touchEnd');
+    // Read the actual transform. clientWidth rounds fractional grid tracks.
+    const scales = () => tiles.locator('video').evaluateAll(nodes => nodes.map(video => {
+        const transform = getComputedStyle(video).transform;
+        return transform === 'none' ? 1 : new DOMMatrix(transform).a;
+    }));
+    assert.deepEqual(await scales(), [2, 1]);
+    assert.deepEqual(await order(), before, 'pinching the video must not reorder tiles');
+    await touch('touchStart', await center(tiles.first().locator('.drag-handle')));
+    await touch('touchMove', await center(tiles.last()));
+    await touch('touchEnd');
+    await cdp.detach();
+    assert.deepEqual(await order(), [before[1], before[0]], 'touch sorting requires the drag handle');
+    await addVideos(page, base, 4);
+    assert.deepEqual(await scales(), [1, 2, 1, 1], 'reordered video retains zoom and new panes start at 1x');
+}
+
 (async () => {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -193,18 +252,22 @@ async function assertGeometry(page, mode, count) {
     try {
         for (const userscript of [false, true].filter(value => !process.env.EMBY_LAYOUT_PATHWAY ||
             process.env.EMBY_LAYOUT_PATHWAY === (value ? 'userscript' : 'extension'))) {
-            const context = await browser.newContext({viewport: {width: 1100, height: 760}});
-            context.setDefaultTimeout(10000);
+            const createContext = async options => {
+                const context = await browser.newContext(options);
+                context.setDefaultTimeout(10000);
+                context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
+                await context.route('http://127.0.0.1:47831/**', route => route.fulfill({status: 200, body: '{}'}));
+                // One init script makes shim-before-bundle ordering deterministic.
+                if (userscript) await context.addInitScript({content: `(${initialize.toString()})({userscript:true});\n` +
+                    `if (location.protocol === 'http:') {\n${fs.readFileSync(userScript, 'utf8')}\n}`});
+                else await context.addInitScript(initialize, {userscript});
+                return context;
+            };
             const errors = [];
-            context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
-            await context.route('http://127.0.0.1:47831/**', route => route.fulfill({status: 200, body: '{}'}));
-            // One init script makes shim-before-bundle ordering deterministic.
-            if (userscript) await context.addInitScript({content: `(${initialize.toString()})({userscript:true});\n` +
-                `if (location.protocol === 'http:') {\n${fs.readFileSync(userScript, 'utf8')}\n}`});
-            else await context.addInitScript(initialize, {userscript});
+            const context = await createContext({viewport: {width: 1100, height: 760}});
             const url = base + (userscript ? '/userscript-host?embyMultiWindow=player&embyMultiWindowId=layout-test&cacheTest=1' : '/player.html?cacheTest=1');
-            const open = async () => {
-                const page = await context.newPage(); await page.goto(url);
+            const open = async (ctx = context) => {
+                const page = await ctx.newPage(); await page.goto(url);
                 await page.waitForFunction(() => window.__embyMultiWindowCacheTest && document.getElementById('layoutMode'));
                 return page;
             };
@@ -278,6 +341,10 @@ async function assertGeometry(page, mode, count) {
                 'a single video reclaims the narrow layout toolbar row');
             assert.deepEqual(errors, [], `${userscript ? 'userscript' : 'extension'} page errors`);
             await context.close();
+            const phone = await createContext({viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true});
+            await checkTouchLayout(await open(phone), base);
+            assert.deepEqual(errors, [], 'mobile player errors');
+            await phone.close();
             console.log(`${userscript ? 'Userscript' : 'Extension'} layout: 2/4 geometry, playback continuity, independent windows, preferences, keyboard, reorder and fullscreen OK`);
         }
     } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

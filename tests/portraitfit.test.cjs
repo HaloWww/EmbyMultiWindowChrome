@@ -12,7 +12,7 @@ class Events {
     }
     removeEventListener(type, fn) { this.listeners.set(type, (this.listeners.get(type) || []).filter(x => x.fn !== fn)); }
     dispatch(type, values = {}) {
-        const event = { target: this, button: 0, pointerId: 1, prevented: false, stopped: false, immediateStopped: false,
+        const event = { type, target: this, button: 0, pointerId: 1, prevented: false, stopped: false, immediateStopped: false,
             preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; },
             stopImmediatePropagation() { this.stopped = this.immediateStopped = true; }, ...values };
         for (const entry of [...(this.listeners.get(type) || [])]) { entry.fn(event); if (event.immediateStopped) break; }
@@ -504,7 +504,7 @@ test('loading version 2.2 replaces the previous API once; loading the same versi
     const context = vm.createContext({ window: win, document: doc, console, WeakMap, JSON, isFinite });
     const source = fs.readFileSync(path.join(__dirname, '../portraitfit.js'), 'utf8');
     vm.runInContext(source, context);
-    assert.equal(removed, 1); assert.equal(oldAttach, 0); assert.equal(win.EmbyPortraitFit.version, '2.2.0');
+    assert.equal(removed, 1); assert.equal(oldAttach, 0); assert.equal(win.EmbyPortraitFit.version, '2.2.1');
     const count = pair.video.listenerCount() + doc.listenerCount();
     vm.runInContext(source, context);
     assert.equal(pair.video.listenerCount() + doc.listenerCount(), count);
@@ -561,6 +561,66 @@ test('two fingers zoom around their midpoint, lifting one allows panning, and ca
     touch('pointermove', 1, 320, 300);
     near(api.getState(video).x, 25);
     near(api.getState(video).y, 75);
+});
+
+test('pinch returns to the same crop after going past both zoom limits', () => {
+    const { api, doc, video } = squareHarness();
+    api.set(video, { zoom: 2, x: 35, y: 55 });
+    const touch = (type, id, x) => doc.dispatch(type, {
+        target: video, pointerType: 'touch', pointerId: id, clientX: x, clientY: 390
+    });
+    touch('pointerdown', 1, 300);
+    touch('pointerdown', 2, 500);
+    touch('pointermove', 2, 320);
+    assert.equal(api.getState(video).zoom, 1);
+    touch('pointermove', 2, 950);
+    assert.equal(api.getState(video).zoom, 5);
+    touch('pointermove', 2, 500);
+    const {zoom, x, y} = api.getState(video);
+    assert.equal(zoom, 2);
+    assert.ok(Math.abs(x - 35) < 1e-8 && Math.abs(y - 55) < 1e-8);
+    assert.equal(touch('pointerup', 1, 300).stopped, true);
+    touch('pointermove', 2, 504);
+    assert.equal(api.getState(video).x, 34.5, 'continue with the other finger without a jump');
+    assert.equal(touch('pointerup', 2, 504).stopped, true);
+});
+
+test('tap jitter preserves position and controls, actual drags do not generate a tap', () => {
+    const { api, doc, video, host } = squareHarness();
+    api.set(video, {zoom: 2});
+    const touch = (type, x) => doc.dispatch(type, {
+        target: video, pointerType: 'touch', pointerId: 1, clientX: x, clientY: 400
+    });
+    touch('pointerdown', 400);
+    assert.equal(host.classList.contains('touching-video'), true);
+    assert.equal(video.dispatch('touchstart', {cancelable: true, touches: [{}]}).prevented, false);
+    touch('pointermove', 404);
+    assert.equal(api.getState(video).x, 50);
+    assert.equal(touch('pointerup', 404).stopped, false);
+    assert.equal(host.classList.contains('touching-video'), false);
+    touch('pointerdown', 400);
+    touch('pointermove', 480);
+    assert.equal(video.dispatch('touchmove', {cancelable: true, touches:[{}]}).prevented, true);
+    assert.equal(api.getState(video).x, 40);
+    assert.equal(touch('pointerup', 480).stopped, true);
+    assert.equal(video.dispatch('touchmove', {cancelable: true}).prevented, false);
+});
+
+test('interrupted gestures restore the controls and ignore stale touches', () => {
+    for (const reason of ['blur', 'visibilitychange', 'orientationchange', 'lostpointercapture', 'reset', 'detach']) {
+        const { api, win, doc, video, host } = squareHarness();
+        api.set(video, {zoom: 2});
+        const event = {target: video, pointerType: 'touch', pointerId: 4, clientX: 400, clientY: 400};
+        doc.dispatch('pointerdown', event);
+        if (reason === 'reset') api.set(video, {reset: true, zoom: 1});
+        else if (reason === 'detach') api.detach(doc);
+        else if (reason === 'visibilitychange') { doc.hidden = true; doc.dispatch(reason); }
+        else if (reason === 'lostpointercapture') doc.dispatch(reason, event);
+        else win.dispatch(reason);
+        assert.equal(host.classList.contains('touching-video'), false, reason);
+        assert.equal(doc.dispatch('pointermove', {...event, clientX: 500}).stopped, false, reason);
+        assert.equal(video.dispatch('touchmove', {cancelable: true}).prevented, false, reason);
+    }
 });
 
 test('touch pointers in different panes cannot form a pinch or target an inert player', () => {

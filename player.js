@@ -34,6 +34,8 @@
     var fullscreenButton = document.getElementById('fullscreen');
     var layoutControl = document.getElementById('layoutControl');
     var layoutMode = document.getElementById('layoutMode');
+    var touchPlayer = web || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    stage.classList.toggle('touch-player', touchPlayer);
     var slots = new Map();
     var playerWindowIdPromise = !web && chrome.windows.getCurrent().then(function (windowInfo) {
         return windowInfo.id;
@@ -982,7 +984,7 @@
 
     function moveTile(tile, before) {
         // Preserve a playing video when the browser implements atomic DOM moves.
-        if (web && grid.moveBefore) {
+        if (grid.moveBefore) {
             grid.moveBefore(tile, before);
         } else {
             grid.insertBefore(tile, before);
@@ -2551,7 +2553,7 @@
         }
     }
 
-    function addWebAudioControls(video, volume, slider) {
+    function addTouchAudioControls(video, volume, slider) {
         // iOS can leave volume fixed at 1, while muted is still user-controllable.
         try {
             video.volume = 0.5;
@@ -2601,7 +2603,7 @@
         var video = document.createElement('video');
         video.controls = false;
         video.autoplay = true;
-        if (web) { video.defaultMuted = true; }
+        if (touchPlayer) { video.defaultMuted = true; }
         video.muted = true;
         video.playsInline = true;
         video.preload = 'auto';
@@ -2614,7 +2616,7 @@
         dragHandle.className = 'drag-handle';
         dragHandle.title = '拖动调整画面顺序';
         dragHandle.setAttribute('aria-label', '拖动调整画面顺序');
-        dragHandle.draggable = !web;
+        dragHandle.draggable = !touchPlayer;
         dragHandle.textContent = '⠿';
         var close = document.createElement('button');
         close.type = 'button';
@@ -2675,9 +2677,9 @@
         time.className = 'time';
         time.textContent = '0:00';
         transport.append(play, volume, time);
-        if (web) {
+        if (touchPlayer) {
             volumeIcon.remove();
-            addWebAudioControls(video, volume, volumeSlider);
+            addTouchAudioControls(video, volume, volumeSlider);
             bindTouchSort(dragHandle, tile);
         }
 
@@ -2859,7 +2861,7 @@
             play.title = '暂停';
             reportStart(slot);
             scheduleNativeDecodeCheck(slot);
-            if (!web && video.muted && video.volume > 0) {
+            if (!touchPlayer && video.muted && video.volume > 0) {
                 video.muted = false;
             }
             diagnosticLog('video-playing', {
@@ -2946,7 +2948,7 @@
             });
         });
         video.addEventListener('volumechange', function () {
-            if (!web) { volumeSlider.value = String(video.muted ? 0 : video.volume); }
+            if (!touchPlayer) { volumeSlider.value = String(video.muted ? 0 : video.volume); }
             reportProgress(slot, 'volumechange');
         });
         video.addEventListener('ended', function () {
@@ -2994,7 +2996,7 @@
                 return Promise.reject(new Error('当前浏览器无法播放此 HLS 转码流。'));
             }
             var hlsConfig = createHlsConfig(slot, startPositionSeconds);
-            if (web && window.ManagedMediaSource) {
+            if (touchPlayer && window.ManagedMediaSource) {
                 // iPhone requires either an AirPlay fallback or disabled remote
                 // playback before ManagedMediaSource can start streaming.
                 slot.video.disableRemotePlayback = true;
@@ -3389,15 +3391,18 @@
         }
     }
 
+    function hideControls() {
+        clearTimeout(controlsTimer);
+        stage.classList.add('controls-hidden');
+        slots.forEach(function (slot) {
+            slot.preview.hidden = true;
+        });
+    }
+
     function revealControls() {
         stage.classList.remove('controls-hidden');
         clearTimeout(controlsTimer);
-        controlsTimer = setTimeout(function () {
-            stage.classList.add('controls-hidden');
-            slots.forEach(function (slot) {
-                slot.preview.hidden = true;
-            });
-        }, settings.controlsIdleMs);
+        controlsTimer = setTimeout(hideControls, settings.controlsIdleMs);
     }
 
     function onQueueUpdated(message) {
@@ -3458,7 +3463,27 @@
         }
     });
     ['pointermove', 'pointerdown', 'keydown'].forEach(function (name) {
-        stage.addEventListener(name, revealControls);
+        stage.addEventListener(name, function (event) {
+            // Wait for a tap. Revealing controls under a second finger can
+            // turn the intended pinch into a seek, pause or even a close.
+            if (event.pointerType === 'touch' && event.target.tagName === 'VIDEO') return;
+            revealControls();
+        });
+    });
+    // A touch browser may hit-test again between pointerup and click. Wait
+    // until click so showing a close button under the finger cannot fire it.
+    var tappedVideo = null;
+    stage.addEventListener('pointerdown', function () { tappedVideo = null; }, true);
+    stage.addEventListener('pointerup', function (event) {
+        if (event.pointerType === 'touch' && event.target.tagName === 'VIDEO' && event.isPrimary) {
+            tappedVideo = event.target;
+        }
+    });
+    stage.addEventListener('click', function (event) {
+        if (event.target !== tappedVideo) return;
+        tappedVideo = null;
+        if (stage.classList.contains('controls-hidden')) revealControls();
+        else hideControls();
     });
     if (layoutMode) layoutMode.addEventListener('change', function () {
         settings.playerLayout = layoutMode.value === 'column' ? 'column' : 'grid';

@@ -2,7 +2,7 @@
     'use strict';
 
     if (window.EmbyPortraitFit && typeof window.EmbyPortraitFit.attach === 'function') {
-        if (window.EmbyPortraitFit.version === '2.2.0') {
+        if (window.EmbyPortraitFit.version === '2.2.1') {
             window.EmbyPortraitFit.attach(document);
             return;
         }
@@ -60,9 +60,9 @@
     }
 
     function save(controller) {
-        // Each server pane starts at 1x. The native Emby page can run
-        // Segment Loop under the same origin with its own preferences.
-        if (controller.context.web) return;
+        // A touch gesture is local to this pane. Do not carry it to the next
+        // video or write to the native Emby player's preferences on every move.
+        if (controller.localView) return;
         try {
             controller.doc.defaultView.localStorage.setItem(storageKey,
                 JSON.stringify({ mode: controller.mode, x: controller.x, y: controller.y, zoom: controller.zoom }));
@@ -187,7 +187,7 @@
     }
 
     function finishDrag(controller, allowAuxclick) {
-        if (controller.touches) controller.touches.clear();
+        cancelTouch(controller);
         var drag = controller.drag;
         controller.drag = null;
         if (controller.context.middleAux && controller.context.middleAux.controller === controller) controller.context.middleAux = null;
@@ -316,15 +316,13 @@
         var doc = controller.doc, ui = controller.ui;
         var full = doc.fullscreenElement || doc.webkitFullscreenElement;
         var tile = controller.video.closest('.tile');
-        if (controller.context.web && tile) {
+        var stage = tile && tile.closest('#stage');
+        if (stage && controller.localView) {
             // Keep the panel outside the clipped tile, including in fullscreen.
-            var stage = tile.closest('#stage');
-            if (!stage) return;
             if (ui.root.parentNode !== stage) stage.appendChild(ui.root);
             var narrow = rect.width <= 320;
             ui.root.classList.toggle('is-open', controller.open);
             ui.root.classList.toggle('is-editing', controller.editing);
-            ui.root.classList.toggle('is-narrow', narrow);
             ui.root.classList.toggle('is-lower', rect.top + rect.height / 2 > stage.clientHeight / 2);
             ui.root.classList.toggle('is-right', rect.left + rect.width / 2 > stage.clientWidth / 2);
             ui.root.style.left = (narrow ? rect.right - 44 : rect.left + 39) + 'px';
@@ -460,13 +458,25 @@
     }
 
     function createController(context, video) {
-        var prefs = context.web ? {mode: 'contain', x: 50, y: 50, zoom: 1} : preferences(context.doc);
-        var controller = { context: context, doc: context.doc, video: video, mode: prefs.mode, x: prefs.x, y: prefs.y, zoom: prefs.zoom,
+        var localView = context.web || !!video.closest('#stage.touch-player');
+        var prefs = localView ? {mode: 'contain', x: 50, y: 50, zoom: 1} : preferences(context.doc);
+        var controller = { context: context, doc: context.doc, video: video, localView: localView, mode: prefs.mode, x: prefs.x, y: prefs.y, zoom: prefs.zoom,
             cleanup: [], original: null, source: null, applied: false, open: false, editing: false,
             ended: !!video.ended, destroyed: false, drag: null };
         controllers.set(video, controller);
         context.items.push(controller);
         createTools(controller);
+        if (video.closest('.tile')) {
+            // On touch browsers a native fling can consume the next button tap
+            // even with touch-action:none. Leave ordinary taps and controls alone.
+            function avoidPageGesture(event) {
+                if (controller.touch && event.cancelable &&
+                    (controller.touch.moved || event.touches.length > 1)) event.preventDefault();
+            }
+            ['touchstart', 'touchmove'].forEach(function (type) {
+                listen(video, type, avoidPageGesture, { passive: false }, controller.cleanup);
+            });
+        }
         ['loadedmetadata', 'loadeddata', 'play'].forEach(function (name) {
             listen(video, name, function () { controller.ended = false; update(controller); }, false, controller.cleanup);
         });
@@ -566,8 +576,8 @@
         event.preventDefault(); event.stopImmediatePropagation();
     }
 
-    function zoomAtPointer(controller, zoom, clientX, clientY, dx, dy) {
-        var before = controller.geometry, rect = controller.viewport;
+    function zoomAtPointer(controller, zoom, clientX, clientY, dx, dy, initial) {
+        var before = initial || controller.geometry, rect = controller.viewport;
         var after = geometry(controller.video.videoWidth, controller.video.videoHeight, rect.width, rect.height,
             controller.x, controller.y, zoom, controller.mode);
         function position(extent, sourceExtent, pointer, overflow, oldOverflow, oldPosition, delta) {
@@ -587,16 +597,70 @@
         return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(b.x - a.x, b.y - a.y) };
     }
 
+    function cancelTouch(item) {
+        var touch = item.touch;
+        if (!touch) return;
+        item.touch = null;
+        touch.tile.classList.toggle('touching-video', false);
+        item.ui.root.classList.toggle('touching-video', false);
+        touch.points.forEach(function (_, id) {
+            try { item.video.releasePointerCapture(id); } catch (_) {}
+        });
+    }
+
+    function beginTouch(item, event) {
+        var touch = item.touch;
+        if (!touch) {
+            var tile = item.video.closest('.tile');
+            tile.classList.toggle('touching-video', true);
+            item.ui.root.classList.toggle('touching-video', true);
+            item.touch = touch = { tile: tile, points: new Map(), moved: false };
+        }
+        if (touch.points.size >= 2) return;
+        touch.points.set(event.pointerId, {x: event.clientX, y: event.clientY});
+        try { item.video.setPointerCapture(event.pointerId); } catch (_) {}
+        touch.origin = touchCenter(touch.points);
+        if (touch.points.size === 2) {
+            touch.moved = true;
+            touch.zoom = item.zoom;
+            touch.geometry = item.geometry;
+            stopGestureEvent(event);
+        }
+    }
+
     function moveTouch(item, event) {
-        var points = item.touches;
-        if (!points || !points.has(event.pointerId)) return;
-        var before = touchCenter(points);
-        points.set(event.pointerId, {x: event.clientX, y: event.clientY});
-        var after = touchCenter(points);
-        var zoom = before.distance > 1 ? zoomValue(item.zoom * after.distance / before.distance) : item.zoom;
-        if (points.size === 1 && !item.geometry.overflowX && !item.geometry.overflowY) return;
-        change(item, zoomAtPointer(item, zoom, before.x, before.y, after.x - before.x, after.y - before.y));
+        var touch = item.touch;
+        if (!touch || !touch.points.has(event.pointerId)) return;
+        touch.points.set(event.pointerId, {x: event.clientX, y: event.clientY});
+        var before = touch.origin, after = touchCenter(touch.points);
+        var dx = after.x - before.x, dy = after.y - before.y;
+        // Ignore tap jitter, then pan without a second threshold after a pinch.
+        if (!touch.moved && Math.hypot(dx, dy) < 6) return;
+        touch.moved = true;
         stopGestureEvent(event);
+        if (touch.points.size === 1) {
+            touch.origin = after;
+            if (item.geometry.overflowX || item.geometry.overflowY) {
+                change(item, zoomAtPointer(item, item.zoom, before.x, before.y, dx, dy));
+            }
+        } else if (before.distance > 1) {
+            // A fixed baseline avoids drift when the two pointers move in
+            // separate events or the gesture briefly crosses a zoom limit.
+            var zoom = zoomValue(touch.zoom * after.distance / before.distance);
+            change(item, zoomAtPointer(item, zoom, before.x, before.y, dx, dy, touch.geometry));
+        } else {
+            touch.origin = after;
+        }
+    }
+
+    function endTouch(item, event, name) {
+        var touch = item.touch;
+        if (!touch || !touch.points.delete(event.pointerId)) return;
+        if (name !== 'pointerup') touch.moved = true;
+        if (touch.points.size) touch.origin = touchCenter(touch.points);
+        else cancelTouch(item);
+        // Only a genuine single tap should reach the player's controls.
+        if (touch.moved && name === 'pointerup') stopGestureEvent(event);
     }
 
     function beginDrag(controller, event, kind) {
@@ -623,9 +687,17 @@
         documents.set(doc, context); contextList.push(context);
         context.handle = { refresh: function () { refresh(context); }, destroy: function () { detach(doc); } };
         var changed = function () { schedule(context); };
-        ['resize', 'orientationchange', 'pageshow'].forEach(function (name) { listen(context.win, name, changed, false, context.cleanup); });
+        ['resize', 'pageshow'].forEach(function (name) { listen(context.win, name, changed, false, context.cleanup); });
+        listen(context.win, 'orientationchange', function () {
+            context.items.forEach(cancelTouch);
+            changed();
+        }, false, context.cleanup);
         listen(context.win, 'pagehide', function (event) { if (!event.persisted) detach(doc); }, false, context.cleanup);
-        ['fullscreenchange', 'webkitfullscreenchange', 'visibilitychange'].forEach(function (name) { listen(doc, name, changed, false, context.cleanup); });
+        ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (name) { listen(doc, name, changed, false, context.cleanup); });
+        listen(doc, 'visibilitychange', function () {
+            if (doc.hidden) context.items.forEach(cancelTouch);
+            changed();
+        }, false, context.cleanup);
         listen(doc, 'load', function (event) { if (event.target && event.target.tagName === 'IFRAME') schedule(context); }, true, context.cleanup);
         listen(doc, 'keydown', function (event) {
             if (event.key !== 'Escape') return;
@@ -665,11 +737,7 @@
             if (event.pointerType === 'touch') {
                 var touch = selectionController(context, event, true);
                 if (touch && touch.video.closest('.tile')) {
-                    if (!touch.touches) touch.touches = new Map();
-                    if (touch.touches.size >= 2) return;
-                    touch.touches.set(event.pointerId, {x: event.clientX, y: event.clientY});
-                    try { touch.video.setPointerCapture(event.pointerId); } catch (_) {}
-                    if (touch.touches.size === 2) stopGestureEvent(event);
+                    beginTouch(touch, event);
                     return;
                 }
             }
@@ -713,7 +781,7 @@
         ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (name) {
             listen(doc, name, function (event) {
                 context.items.forEach(function (controller) {
-                    if (controller.touches) controller.touches.delete(event.pointerId);
+                    endTouch(controller, event, name);
                     if (controller.drag && controller.drag.id === event.pointerId) {
                         finishDrag(controller, name === 'pointerup'); update(controller);
                         if (name !== 'lostpointercapture') stopGestureEvent(event);
@@ -734,7 +802,7 @@
         listen(context.win, 'blur', function () {
             context.middleAux = null;
             context.items.forEach(function (controller) {
-                if (controller.touches) controller.touches.clear();
+                cancelTouch(controller);
                 if (controller.drag) { finishDrag(controller); update(controller); }
             });
         }, false, context.cleanup);
@@ -771,7 +839,7 @@
     }
 
     window.EmbyPortraitFit = {
-        version: '2.2.0', attach: attach, detach: detach, geometry: geometry,
+        version: '2.2.1', attach: attach, detach: detach, geometry: geometry,
         set: function (video, values) {
             attach(video.ownerDocument);
             var controller = controllers.get(video);

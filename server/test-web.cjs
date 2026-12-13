@@ -82,6 +82,37 @@ async function run(engine) {
         });
         assert.deepEqual(blocked, [], 'Unreachable player controls: ' + blocked.join(', '));
     }
+    async function chromiumPinch() {
+        const cdp = await context.newCDPSession(page);
+        const send = (type, ...xs) => cdp.send('Input.dispatchTouchEvent', {
+            type, touchPoints: xs.map((x, id) => ({id, x, y: 200}))
+        });
+        const state = () => page.locator('.tile video').first().evaluate(v => EmbyPortraitFit.getState(v));
+        try {
+            // The second finger may land where the seek bar would normally be.
+            await send('touchStart', 145);
+            assert.equal(await page.locator('.tile .seek input').first().evaluate(slider => {
+                const box = slider.getBoundingClientRect();
+                return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.tagName;
+            }), 'VIDEO');
+            await send('touchEnd');
+            await page.locator('#stage.controls-hidden').waitFor();
+            await send('touchStart', 145, 245);
+            await send('touchMove', 95, 295);
+            await send('touchEnd');
+            const center = await state();
+            await send('touchStart', 145);
+            await send('touchMove', 190);
+            await send('touchEnd');
+            assert.ok((await state()).x < center.x, 'Dragging a zoomed tile must pan its video');
+            assert.equal(await page.evaluate(() => visualViewport.scale), 1);
+            assert.equal(await page.locator('#stage.controls-hidden').count(), 1);
+            await page.touchscreen.tap(195, 180);
+            await page.locator('#stage.controls-hidden').waitFor({state:'detached'});
+        } finally {
+            await cdp.detach();
+        }
+    }
     async function checkDualZoom() {
         await checkControls(2);
         const topButton = await zoomButtons.evaluateAll(nodes => nodes.findIndex(node =>
@@ -102,7 +133,10 @@ async function run(engine) {
         assert.deepEqual(await picture(), [['contain', 100], ['contain', 100]]);
         await zoomPanel.locator('.embyPortraitFitClose').tap();
         await zoomPanel.waitFor({state: 'hidden'});
-        const pinch = await page.evaluate(() => {
+        await page.evaluate(() => { window.mediaLog.length = 0; });
+        if (engine === 'chromium' && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(page.url()).hostname)) {
+            await chromiumPinch();
+        } else await page.evaluate(() => {
             const video = document.querySelector('.tile video');
             const touch = (type, pointerId, clientX) => video.dispatchEvent(new PointerEvent(type, {
                 bubbles: true, cancelable: true, pointerId, pointerType: 'touch', clientX, clientY: 200
@@ -115,11 +149,10 @@ async function run(engine) {
             const center = EmbyPortraitFit.getState(video);
             touch('pointermove', 101, 140);
             touch('pointerup', 101, 140);
-            return [center.zoom, center.x, EmbyPortraitFit.getState(video).x, getComputedStyle(video).touchAction];
+            if (EmbyPortraitFit.getState(video).x >= center.x) throw new Error('Touch pan failed');
         });
-        assert.equal(pinch[0], 2);
-        assert.ok(pinch[2] < pinch[1]);
-        assert.equal(pinch[3], 'none');
+        assert.equal(await page.locator('.tile video').first().evaluate(v => getComputedStyle(v).touchAction), 'none');
+        assert.equal(await page.evaluate(() => window.mediaLog.some(([event]) => event === 'pause')), false);
         assert.deepEqual(await picture(), [['contain', 200], ['contain', 100]]);
         await controls();
         await zoomButtons.nth(topButton).tap();
@@ -127,6 +160,7 @@ async function run(engine) {
         assert.equal(await range.isVisible(), false);
         await zoomPanel.locator('.embyPortraitFitDrag').tap();
         await zoomPanel.locator('.embyPortraitFitReset').tap();
+        assert.deepEqual(await picture(), [['contain', 100], ['contain', 100]]);
         await zoomPanel.locator('.embyPortraitFitClose').tap();
         await playing(2);
     }
@@ -173,6 +207,14 @@ async function run(engine) {
         await page.locator('.mute').first().tap();
         await snap('dual');
         await checkDualZoom();
+        // Revealing the toolbar with a tap must not click a newly visible X.
+        await controls();
+        const close = await tiles.first().locator('.close').boundingBox();
+        await page.touchscreen.tap(118, 210);
+        await page.locator('#stage.controls-hidden').waitFor({timeout: 1200});
+        await page.touchscreen.tap(close.x + close.width / 2, close.y + close.height / 2);
+        await page.locator('#stage.controls-hidden').waitFor({state: 'detached', timeout: 1200});
+        assert.equal(await tiles.count(), 2);
         await page.setViewportSize({width: 844, height: 390});
         await page.waitForFunction(() => document.querySelectorAll('.tile')[1].offsetLeft > 300);
         await controls();

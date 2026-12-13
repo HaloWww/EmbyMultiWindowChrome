@@ -150,6 +150,9 @@ body {
 .tile video {
     display: block;
     touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     width: 100%;
     height: 100%;
     background: #000;
@@ -529,4 +532,163 @@ body {
     .preview {
         bottom: 24px;
     }
+}
+
+/* Keep the second touch on the picture, even over the transport controls. */
+.tile.touching-video :is(.controls, .close, .drag-handle),
+.embyPortraitFitTools.touching-video .embyPortraitFitToggle,
+#stage:has(.tile.touching-video) #windowTools,
+.status:is([data-phase="clip-cache"], [data-phase="memory-ready"]) {
+    pointer-events: none;
+}
+
+/* Mobile controls are shared by the server, userscript and extension. */
+.touch-player .volume[hidden] { display: none; }
+.touch-player .mute { color: #fff; border: 0; }
+.touch-player .mute svg { width: 21px; height: 21px; }
+.touch-player .controls { pointer-events: none; }
+.touch-player:not(.controls-hidden) .tile:not(.touching-video) .controls :is(button, input, select:enabled) { pointer-events: auto; }
+.touch-player button { -webkit-tap-highlight-color: transparent; }
+.touch-player.has-layout-control #grid { padding-top: 46px; }
+body:not([data-multi-window="web"]) .touch-player #windowTools { top: 4px; right: 48px; }
+.touch-player #windowTools button { width: 38px; height: 38px; }
+.touch-player #toast { bottom: 80px; }
+:where(.touch-player) .tile { container-type: size; }
+:where(.touch-player) .drag-handle, :where(.touch-player) .close { top: 4px; height: 38px; width: 38px; touch-action: none; user-select: none; -webkit-user-select: none; }
+:where(.touch-player) .drag-handle { left: 0; }
+:where(.touch-player) .close { right: 4px; }
+:where(.touch-player) .title { padding: 12px 47px 24px 37px; }
+:where(.touch-player) .status { padding: 20px 8px; background: #05080ba8; }
+:where(.touch-player) .status[data-phase="tap-to-play"] { z-index: 4; inset: 42px 0 38px; }
+:where(.touch-player) .controls {
+    grid-template-areas: "segments" "seek" "transport";
+    grid-template-columns: minmax(0,1fr);
+    grid-template-rows: 34px 22px 36px;
+    gap: 3px;
+    padding: 20px 10px 7px;
+}
+:where(.touch-player) .segments select { height: 34px; }
+:where(.touch-player) .segments:has(select:disabled) { visibility: hidden; }
+:where(.touch-player) .seek, :where(.touch-player) .seek input { height: 22px; }
+:where(.touch-player) .seek input, :where(.touch-player) .volume input { touch-action: none; }
+:where(.touch-player) .transport { height: 36px; gap: 6px; }
+:where(.touch-player) .play, :where(.touch-player) .mute {
+    display: grid;
+    place-items: center;
+    flex: 0 0 36px;
+    padding: 0;
+    height: 36px;
+    border-radius: 50%;
+    background: #252a2ecc;
+}
+:where(.touch-player) .mute[aria-pressed=false] { color: var(--accent, #9aeacb); }
+:where(.touch-player) .volume { min-width: 0; flex-shrink: 1; }
+:where(.touch-player) .time { font-size: 12px; font-variant-numeric: tabular-nums; }
+:where(.touch-player) .preview { bottom: 28px; }
+@container (max-width: 320px) {
+    :where(.touch-player) .volume { display: none; }
+    :where(.touch-player) .time { font-size: 10px; }
+    :where(.touch-player) .controls { padding-inline: 5px; }
+    :where(.touch-player) .transport { gap: 2px; }
+    :where(.touch-player) .title { font-size: 12px; }
+    :where(.touch-player) .tile:nth-child(n) .title { top: 42px; padding: 2px 8px 14px; }
+}
+@container (max-width: 200px) {
+    :where(.touch-player) .time { white-space: normal; text-align: right; max-width: 66px; line-height: 1.2; }
+    :where(.touch-player) .segments select { padding: 0 22px; }
+}
+@container (max-height: 220px) {
+    :where(.touch-player) .controls { padding: 0 6px 4px; gap: 0; }
+    :where(.touch-player) .segments { width: min(66%, 260px); justify-self: center; }
+    :where(.touch-player) .segments select { padding-inline: 22px; }
+    :where(.touch-player) .status { font-size: 12px; }
+    :where(.touch-player) .status[data-phase="tap-to-play"] { top: 42px; bottom: 60px; }
+    :where(.touch-player) .preview { max-width: 110px; }
+}
+@container (max-height: 220px) and (min-width: 300px) {
+    :where(.touch-player) .controls { grid-template-areas: "seek seek" "segments transport"; grid-template-rows: 22px 36px; grid-template-columns: minmax(78px,.85fr) 1.3fr; column-gap: 5px; }
+    :where(.touch-player) .segments { width: 100%; }
+    :where(.touch-player) .segments:has(select:disabled) + .seek + .transport { grid-column: 1 / -1; }
+    :where(.touch-player) .volume { display: none; }
+    :where(.touch-player) .time { font-size: 10px; white-space: normal; text-align: right; }
+}
+
+/* The icon follows its own tile. Keep the editor outside the video crop. */
+#stage.touch-player .embyPortraitFitTools {
+    position: fixed;
+    z-index: 9;
+    color: white;
+    font: 14px/1.4 system-ui, sans-serif;
+}
+#stage.touch-player .embyPortraitFitTools.is-open { z-index: 12; }
+#stage.touch-player .embyPortraitFitTools.touching-video:not(.is-open) { pointer-events: none; }
+#stage.touch-player .embyPortraitFitTools button {
+    min-height: 36px;
+    background: #29323b;
+    border: 1px solid #ffffff1c;
+    border-radius: 9px;
+    color: #f3f6f8;
+    padding: 6px 9px;
+}
+#stage.touch-player .embyPortraitFitTools button[aria-pressed="true"] {
+    background: #19483d;
+    color: var(--accent, #9aeacb);
+    border-color: #9aeacb66;
+}
+#stage.touch-player .embyPortraitFitTools .embyPortraitFitToggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 38px;
+    padding: 0;
+    width: 38px;
+    border-radius: 50%;
+    background-color: #0b0e12ba;
+    font-size: 0;
+}
+#stage.touch-player .embyPortraitFitToggle::before {
+    content: "";
+    width: 20px;
+    height: 20px;
+    background: currentColor;
+    --lens: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-width='2'%3E%3Ccircle cx='10' cy='10' r='7.3'/%3E%3Cpath d='M15.5 15.5 21 21M10 7v6M7 10h6'/%3E%3C/svg%3E");
+    -webkit-mask: var(--lens) center/contain no-repeat;
+    mask: var(--lens) center/contain no-repeat;
+}
+#stage.touch-player .tile .title { padding-left: 84px; }
+@container (max-width: 320px) {
+    #stage.touch-player .tile .title { padding: 8px 48px 12px 8px; }
+}
+#stage.touch-player .embyPortraitFitPanel {
+    inset: auto;
+    left: max(10px, env(safe-area-inset-left));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    width: min(340px, calc(100vw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height: calc(100% - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    padding: 14px;
+    background: #11181ff5;
+    border-radius: 16px;
+    border: 1px solid #ffffff29;
+    overscroll-behavior: contain;
+}
+#stage.touch-player .is-lower .embyPortraitFitPanel { bottom: auto; top: max(10px, env(safe-area-inset-top)); }
+@media (min-aspect-ratio: 1/1) {
+    #stage.touch-player .embyPortraitFitTools:not(.is-right) .embyPortraitFitPanel {
+        left: auto;
+        right: max(10px, env(safe-area-inset-right));
+    }
+}
+#stage.touch-player .embyPortraitFitHeading { font-size: 16px; line-height: 36px; margin-bottom: 8px; }
+#stage.touch-player .embyPortraitFitClose { width: 36px; font-size: 22px; border-radius: 50%; }
+#stage.touch-player .embyPortraitFitModes button, #stage.touch-player .embyPortraitFitPresets button { flex: 1; }
+#stage.touch-player .embyPortraitFitPresets button { padding-inline: 2px; white-space: nowrap; font-size: 13px; }
+#stage.touch-player .embyPortraitFitPanel label { display: grid; grid-template-columns: 1fr; color: #c4d3dc; }
+#stage.touch-player .embyPortraitFitPanel input[type="range"] { height: 26px; margin: 1px 0; accent-color: var(--accent, #9aeacb); }
+#stage.touch-player .embyPortraitFitHint { color: #c4d3dc; margin-top: 10px; }
+#stage.touch-player .is-editing .embyPortraitFitPanel { width: auto; padding: 6px; }
+#stage.touch-player .is-editing .embyPortraitFitPanel > :not(.embyPortraitFitDrag) { display: none; }
+#stage.touch-player .is-editing .embyPortraitFitDrag { width: auto; }
+@media (pointer: coarse) {
+    #stage.touch-player .embyPortraitFitHint { display: none; }
 }
