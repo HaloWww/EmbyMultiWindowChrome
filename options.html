@@ -62,7 +62,7 @@
         <section>
             <h2>循环片段缓存</h2>
             <p class="explain cache-help" id="cacheNote">
-                普通播放优先直连。片段缓存沿用 Emby 协商的画质。缓存完成后停止转码并从内存循环，关闭画面会释放该路缓存。
+                选择循环片段后，可直连的 MP4 会优先在本机缓存原片片段，保留原画质，无需服务器转码。原片缓存不可用时，播放器会尝试缓存 HLS 分片或继续在线循环。
             </p>
             <div class="cache-setting">
                 <label for="mediaCacheMode">片段缓存方式</label>
@@ -81,7 +81,7 @@
                 <div class="scale"><span>256 MB</span><span>16 GB</span></div>
             </div>
             <p class="site-note">
-                容量上限只用于片段完整预取。关闭片段缓存后，选中的片段仍会循环，但会继续读取服务器。直连 MP4 的 HTTP 缓存仍由 Chrome 和 Emby 的 Range 策略控制。
+                容量上限按画面分别计算。关闭画面会释放该路缓存。关闭片段缓存后仍可在线循环，播放时会继续读取服务器。
             </p>
         </section>
 

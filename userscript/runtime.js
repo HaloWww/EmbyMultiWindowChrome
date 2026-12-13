@@ -77,30 +77,95 @@ function prepareWindow(newWindow, kind = 'player') {
     return id;
 }
 
+// GM exposes the raw header block, including headers a fetch Response would
+// normally hide. Only copy metadata used to identify and validate media.
+function gmMediaHeaders(raw) {
+    const headers = new Headers();
+    for (const line of (raw || '').split(/\r?\n/)) {
+        const match = /^(accept-ranges|content-(?:range|length|type|encoding)|etag|last-modified):\s*(.*)$/i.exec(line);
+        if (match) headers.set(match[1], match[2]);
+    }
+    return headers;
+}
+
 function gmFetch(url, options = {}) {
     return new Promise((resolve, reject) => {
-        let request;
+        const headers = new Headers(options.headers || {});
+        const ranged = headers.has('range');
+        const limit = options.maxResponseBytes;
+        if (limit != null && (!Number.isSafeInteger(limit) || limit < 0)) {
+            throw new RangeError('无效的下载大小上限');
+        }
+        let request, done = false, cancelled = false;
         const signal = options.signal;
-        const abort = () => { if (request) { request.abort(); } reject(new DOMException('Aborted', 'AbortError')); };
-        if (signal && signal.aborted) { abort(); return; }
-        const cleanup = () => { if (signal) { signal.removeEventListener('abort', abort); } };
+        function finish(error, response) {
+            if (done) return;
+            done = true;
+            signal?.removeEventListener('abort', abort);
+            if (error) reject(error);
+            else resolve(response);
+        }
+        function cancel(error) {
+            if (done) return;
+            cancelled = true;
+            // GM can synchronously fire onabort. Preserve the reason for rejecting.
+            finish(error);
+            request?.abort();
+        }
+        function abort() { cancel(new DOMException('Aborted', 'AbortError')); }
+        if (signal?.aborted) return abort();
+
+        // Abort at HEADERS_RECEIVED when possible, or at the first progress
+        // event over budget if the server omitted Content-Length.
+        function checkSize(event) {
+            if (done) return false;
+            if (ranged && Number(event.status) === 200) {
+                cancel(new Error('服务器没有返回指定的字节范围'));
+                return false;
+            }
+            if (limit != null) {
+                const raw = event.responseHeaders || '';
+                const length = /^content-length:[ \t]*(\d+)/im.exec(raw);
+                const part = /^content-range:[ \t]*bytes[ \t]+(\d+)-(\d+)\//im.exec(raw);
+                if (event.loaded > limit || event.total > limit ||
+                    (length && Number(length[1]) > limit) ||
+                    (part && Number(part[2]) - Number(part[1]) + 1 > limit)) {
+                    cancel(new RangeError('下载内容超过当前内存上限'));
+                    return false;
+                }
+            }
+            return true;
+        }
         request = GM_xmlhttpRequest({
             method: options.method || 'GET', url: String(url),
-            headers: Object.fromEntries(new Headers(options.headers || {}).entries()),
+            headers: Object.fromEntries(headers.entries()),
             data: options.body, responseType: 'arraybuffer', anonymous: options.credentials === 'omit',
             timeout: 30000,
+            ...(ranged || limit != null ? {onreadystatechange: checkSize, onprogress: checkSize} : {}),
             onload(response) {
-                cleanup();
-                const body = response.response || new ArrayBuffer(0);
-                const result = new Response(body.byteLength ? body : null, {status: response.status || 502});
-                Object.defineProperty(result, 'url', {value: response.finalUrl || String(url)});
-                resolve(result);
+                if (!checkSize(response)) return;
+                try {
+                    const body = response.response;
+                    if (limit != null && body?.byteLength > limit) {
+                        cancel(new RangeError('下载内容超过当前内存上限'));
+                        return;
+                    }
+                    const result = new Response(body?.byteLength ? body : null, {
+                        status: response.status || 502, headers: gmMediaHeaders(response.responseHeaders)
+                    });
+                    Object.defineProperty(result, 'url', {value: response.finalUrl || String(url)});
+                    finish(null, result);
+                } catch (error) { finish(error); }
             },
-            onerror() { cleanup(); reject(new TypeError('网络请求失败')); },
-            ontimeout() { cleanup(); reject(new TypeError('网络请求超时')); },
-            onabort() { cleanup(); reject(new DOMException('Aborted', 'AbortError')); }
+            onerror() { finish(new TypeError('网络请求失败')); },
+            ontimeout() { finish(new TypeError('网络请求超时')); },
+            onabort() { finish(new DOMException('Aborted', 'AbortError')); }
         });
-        if (signal) { signal.addEventListener('abort', abort, {once: true}); }
+        if (cancelled) request?.abort();
+        if (!done && signal) {
+            if (signal.aborted) abort();
+            else signal.addEventListener('abort', abort, {once: true});
+        }
     });
 }
 

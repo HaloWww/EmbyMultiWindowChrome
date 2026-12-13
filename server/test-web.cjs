@@ -7,6 +7,7 @@ const {chromium, webkit} = require('playwright');
 const base = process.env.MW_TEST_URL || 'http://127.0.0.1:18097/emby/MultiWindow/';
 const password = fs.readFileSync(process.env.MW_TEST_PASSWORD_FILE, 'utf8').trim();
 const shots = process.env.MW_SCREENSHOTS;
+const forceHls = process.env.MW_TEST_HLS === '1';
 
 async function run(engine) {
     const browser = await (engine === 'webkit' ? webkit : chromium).launch({
@@ -262,6 +263,8 @@ async function run(engine) {
         await film(4).tap();
         await page.tap('#preferences');
         const cache = await page.isEnabled('#cache');
+        if (engine === 'chromium') assert.ok(cache, 'Chromium should allow MP4 clip caching');
+        const supportsHls = await page.evaluate(() => !!window.Hls?.isSupported?.());
         assert.equal(await page.locator('#clipCacheQuality').count(), 0);
         assert.equal(await page.inputValue('#previewWidth'), '180');
         if (cache) await page.selectOption('#cache', '128');
@@ -269,45 +272,96 @@ async function run(engine) {
         await page.tap('#watch');
         await playing(1);
         await controls();
-        const cacheProfiles = [];
-        let segments = 0;
+        // Only count the cache reader's requests. Native <video> also requests
+        // byte ranges, but those do not prove that the clip was cached.
+        let clip;
+        function clipRange(request) {
+            return clip && ['fetch', 'xhr'].includes(request.resourceType()) && request.method() === 'GET' &&
+                new URL(request.url()).pathname === clip.path && /^bytes=\d+-\d+$/i.test(request.headers().range || '');
+        }
+        if (forceHls && cache) {
+            await page.route('**/*', route => {
+                if (!clipRange(route.request())) return route.fallback();
+                clip.blocked++;
+                return route.fulfill({status: 416, body: ''});
+            });
+        }
+        page.on('response', response => {
+            if (response.status() === 206 && clipRange(response.request())) clip.ranges++;
+        });
         page.on('request', request => {
+            if (!clip) return;
             const {pathname, searchParams: params} = new URL(request.url());
-            if (pathname.endsWith('/master.m3u8')) {
-                cacheProfiles.push([params.get('MediaSourceId'), Array.from(params).filter(([key]) =>
+            if (/\.m3u8$/i.test(pathname)) clip.playlists++;
+            if (/\/master\.m3u8$/i.test(pathname)) {
+                clip.profiles.push([params.get('MediaSourceId'), Array.from(params).filter(([key]) =>
                     /^(maxheight|maxwidth|videobitrate)$/i.test(key))]);
             }
-            if (pathname.endsWith('.ts')) segments++;
+            if (/\.ts$/i.test(pathname)) clip.segments++;
         });
-        await page.selectOption('.segments select', 's1');
-        if (cache) {
-            await page.waitForFunction(() => document.querySelector('video').src.startsWith('blob:') &&
-                document.querySelector('.segments select').selectedOptions[0].textContent.includes('内存'), null, {timeout: 35000});
-            assert.ok(cacheProfiles.length, 'Expected an HLS clip request');
+        async function cacheClip(id) {
+            const path = await page.locator('video').evaluate(v => new URL(v.currentSrc || v.src).pathname);
+            clip = {path, ranges: 0, blocked: 0, playlists: 0, segments: 0, profiles: []};
+            await page.selectOption('.segments select', id);
+            // Some WebKit versions can loop online but cannot use HLS.js.
+            if (!cache || (forceHls && engine === 'webkit' && !supportsHls)) return;
+            await page.waitForFunction(allowOnline => {
+                const video = document.querySelector('video');
+                const label = document.querySelector('.segments select').selectedOptions[0].textContent;
+                if (allowOnline && label.includes('在线') && video.readyState >= 2 && !video.paused) return true;
+                return video.src.startsWith('blob:') && video.videoWidth && /原片|内存/.test(label);
+            }, engine === 'webkit' && !supportsHls, {timeout: 35000});
+            const label = await page.locator('.segments select option:checked').textContent();
+            if (engine === 'webkit' && !supportsHls && label.includes('在线')) {
+                // Windows WebKit can play HTTP MP4 but may reject even an unmodified
+                // MP4 blob. Require a real cache attempt and a healthy online recovery.
+                assert.ok(clip.ranges > 0 && clip.playlists === 0);
+                assert.ok(await page.locator('video').evaluate(v => !v.error && v.videoWidth && v.src.startsWith('http')));
+                console.log(engine, 'MP4 blob unavailable, online loop recovered');
+                return;
+            }
+            if (!forceHls && (engine === 'chromium' || label.includes('原片'))) {
+                assert.match(label, /原片/, 'A compatible MP4 should use original bytes');
+                assert.ok(clip.ranges > 0, 'Expected a successful HTTP 206 Range fetch for the MP4');
+                assert.equal(clip.playlists + clip.segments, 0, 'Original clip unexpectedly requested HLS');
+                clip.original = true;
+                console.log(engine, id, 'original MP4 range responses:', clip.ranges);
+                return;
+            }
+            if (forceHls && engine === 'chromium') assert.ok(clip.blocked > 0, 'Range failure was not exercised');
+            assert.doesNotMatch(label, /原片/);
+            assert.ok(clip.profiles.length, 'Expected an HLS clip request');
             const negotiated = new Map(await page.evaluate(() => Array.from(window.cacheProfiles)));
             const profile = pairs => pairs.map(([key, value]) => [key.toLowerCase(), value]).sort();
-            for (const [source, actual] of cacheProfiles) {
+            for (const [source, actual] of clip.profiles) {
                 assert.ok(negotiated.has(source), 'No negotiated profile for this clip');
                 assert.deepEqual(profile(actual), profile(negotiated.get(source)), 'The cache must preserve negotiated video quality');
             }
-            assert.ok(segments > 0 && segments <= 8, 'Excessive prefetch for the 2–5 s clip: ' + segments);
-            console.log(engine, 'TS requests until ready:', segments);
+            assert.ok(clip.segments > 0 && clip.segments <= 8, 'Unexpected TS prefetch count: ' + clip.segments);
+            console.log(engine, id, 'TS requests until ready:', clip.segments);
         }
+        await cacheClip('s1');
         await page.evaluate(() => {
             const video = document.querySelector('video');
             window.wraps = 0;
             let last = video.currentTime;
             video.ontimeupdate = () => {
-                if (last > 4 && video.currentTime < 3.3) window.wraps++;
+                // Remuxed MP4 can use a clip-relative presentation timeline.
+                if (last - video.currentTime > 1.5) window.wraps++;
                 last = video.currentTime;
             };
         });
         await page.waitForFunction(() => window.wraps >= 2);
+        if (clip.original) {
+            assert.equal(clip.playlists + clip.segments, 0, 'Original MP4 loop fell back to HLS');
+            assert.match(await page.locator('.segments select option:checked').textContent(), /原片/);
+        }
+        clip = null;
         await controls();
         await page.tap('.tile .close');
         // Optional local fixture: 7 s, 3840x2160 H.264 "Resolution Trial".
         // Provide only the segment definition. Both video streams come from Emby.
-        if (cache && process.env.MW_TEST_4K === '1') {
+        if (cache && process.env.MW_TEST_4K === '1' && !(forceHls && engine === 'webkit' && !supportsHls)) {
             await page.route('**/SegmentLoop/Segments/**', route => route.fulfill({
                 json: [{id: 'detail', name: 'Resolution', startMs: 1000, endMs: 5000}]
             }));
@@ -324,10 +378,7 @@ async function run(engine) {
             const magnification = () => page.locator('video').evaluate(video =>
                 Math.round(video.getBoundingClientRect().width / video.clientWidth * 100));
             assert.equal(await magnification(), 250);
-            await page.selectOption('.segments select', 'detail');
-            await page.waitForFunction(() => document.querySelector('video').src.startsWith('blob:') &&
-                document.querySelector('.segments select').selectedOptions[0].textContent.includes('内存') &&
-                document.querySelector('video').videoWidth, null, {timeout: 35000});
+            await cacheClip('detail');
             assert.deepEqual(await dimensions(), [3840, 2160]);
             assert.equal(await magnification(), 250);
             console.log('4K cached at 3840x2160 with 250% zoom preserved');

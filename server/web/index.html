@@ -14,6 +14,7 @@
   <script defer src="playback.js"></script>
   <script defer src="app.js"></script>
   <script defer src="portraitfit.js"></script>
+  <script defer src="original-clip.js"></script>
   <script defer src="player.js"></script>
 </head>
 <body data-multi-window="web">
@@ -95,7 +96,7 @@
         <label>每路片段缓存<select id="cache" aria-describedby="cacheNote">
           <option value="0">关闭</option><option value="64">64 MB</option><option value="128">128 MB</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option><option value="4096">4 GB</option>
         </select></label>
-        <p id="cacheNote">片段缓存沿用 Emby 协商的画质。手机建议从 64 MB 开始。</p>
+        <p id="cacheNote">支持直连的 MP4 会优先在本机缓存原片片段，保留原画质。手机可从 64 MB 试起。</p>
         <a target="_blank" rel="noopener noreferrer" href="index.html">打开另一组画面 ↗</a>
         <div class="account"><span id="accountName"></span><button type="button" id="logout">退出登录</button></div>
       </section>

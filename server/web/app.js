@@ -68,7 +68,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.3.1',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.0',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -550,7 +550,9 @@
         if (!player.canCache()) {
             $('cache').value = 0;
             $('cache').disabled = true;
-            $('cacheNote').textContent = '当前浏览器支持在线循环，无法使用内存缓存。';
+            $('cacheNote').textContent = '当前浏览器无法缓存原片或 HLS 分片，仍可在线循环。';
+        } else if (!window.Hls?.isSupported?.()) {
+            $('cacheNote').textContent = '当前浏览器可在本机缓存兼容的 MP4 原片片段，其他视频会在线循环。';
         }
         connect();
     });

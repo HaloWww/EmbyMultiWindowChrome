@@ -258,14 +258,20 @@
         renderSites();
         mediaCacheMode.value = settings.mediaCacheMode === 'off' ?
             'off' : 'memory';
-        // The userscript bundles Hls.js. Chrome's options page only has native MSE.
+        // MP4 clips use local Blob URLs even when the browser has no Media Source support.
+        var originalSupported = typeof window.Blob === 'function' &&
+            typeof window.URL.createObjectURL === 'function';
         var mse = window.ManagedMediaSource || window.MediaSource;
-        var supported = typeof Hls !== 'undefined' && Hls ? Hls.isSupported() :
+        var hlsSupported = typeof Hls !== 'undefined' && Hls ? Hls.isSupported() :
             mse && mse.isTypeSupported && mse.isTypeSupported('video/mp4; codecs="avc1.42E01E"');
-        if (!supported) {
+        if (!originalSupported && !hlsSupported) {
             mediaCacheMode.value = 'off';
             mediaCacheMode.disabled = true;
-            document.getElementById('cacheNote').textContent = '当前浏览器支持在线循环，无法使用内存缓存。';
+            document.getElementById('cacheNote').textContent = '当前浏览器无法缓存原片或 HLS 分片，仍可在线循环。';
+        } else if (!hlsSupported) {
+            document.getElementById('cacheNote').textContent = '当前浏览器可在本机缓存兼容的 MP4 原片片段，其他视频会在线循环。';
+        } else if (!originalSupported) {
+            document.getElementById('cacheNote').textContent = '当前浏览器仅支持 HLS 片段缓存，需要 Emby 转码权限。';
         }
         mediaCacheLimit.value = String(clampCacheLimit(migratedLimit));
         renderCacheSettings();

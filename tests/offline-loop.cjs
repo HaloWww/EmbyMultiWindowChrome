@@ -18,6 +18,8 @@ if (!process.env.EMBY_TEST_FIXTURE) {
 ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
     '-t', '180', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '32', '-g', '72', '-sc_threshold', '0',
     '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', path.join(fixture, 'original.mp4')]);
+}
+if (require.main === module && !process.env.EMBY_TEST_FIXTURE) {
 for (const kind of ['ts', 'fmp4']) {
     fs.mkdirSync(path.join(fixture, kind));
     ffmpeg(['-i', path.join(fixture, 'original.mp4'), '-c', 'copy', '-hls_time', '6', '-hls_list_size', '0',
@@ -26,7 +28,7 @@ for (const kind of ['ts', 'fmp4']) {
         path.join(fixture, kind, 'main.m3u8')]);
 }
 }
-if (!fs.existsSync(path.join(fixture, 'aes'))) {
+if (require.main === module && !fs.existsSync(path.join(fixture, 'aes'))) {
     fs.mkdirSync(path.join(fixture, 'aes'));
     const keyFile = path.join(fixture, 'aes', 'key.bin');
     fs.writeFileSync(keyFile, require('node:crypto').randomBytes(16));
@@ -38,10 +40,12 @@ if (!fs.existsSync(path.join(fixture, 'aes'))) {
 }
 const requests = [];
 const stopped = new Set();
+const originals = new Map([['/original.mp4', path.join(fixture, 'original.mp4')]]);
 const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const session = url.searchParams.get('PlaySessionId');
-    requests.push({path: url.pathname, method: req.method, session, stopped: stopped.has(session)});
+    const dest = req.headers['sec-fetch-dest'];
+    requests.push({path: url.pathname, method: req.method, session, stopped: stopped.has(session), dest, range: req.headers.range});
     if (url.pathname === '/stop') {
         stopped.add(session); res.end(); return;
     }
@@ -55,19 +59,26 @@ const server = http.createServer((req, res) => {
     if (url.pathname.startsWith('/hls/') && stopped.has(session)) { res.writeHead(404); res.end('deleted'); return; }
     let file;
     if (url.pathname.startsWith('/hls/')) { file = path.join(fixture, url.pathname.slice(5)); }
-    else if (url.pathname === '/original.mp4') { file = path.join(fixture, 'original.mp4'); }
+    else if (originals.has(url.pathname)) { file = originals.get(url.pathname); }
     else if (url.pathname === '/userscript-host') {
         res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><head></head><body>Host</body></html>'); return;
     } else { file = path.join(root, url.pathname.slice(1)); }
-    if (!file.startsWith(root + path.sep) && !file.startsWith(fixture + path.sep)) { res.writeHead(403); res.end(); return; }
+    if (!originals.has(url.pathname) && !file.startsWith(root + path.sep) && !file.startsWith(fixture + path.sep)) {
+        res.writeHead(403); res.end(); return;
+    }
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
     const type = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.m3u8': 'application/vnd.apple.mpegurl',
         '.mp4': 'video/mp4', '.m4s': 'video/mp4', '.ts': 'video/mp2t'}[path.extname(file)] || 'application/octet-stream';
     res.setHeader('Content-Type', type);
     const length = fs.statSync(file).size;
-    const range = /^bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     if (range) {
-        const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]), length - 1) : length - 1;
+        const start = range[1] ? Number(range[1]) : Math.max(0, length - Number(range[2]));
+        const end = range[1] && range[2] ? Math.min(Number(range[2]), length - 1) : length - 1;
+        // Exercise HLS fallback in this suite even when the <video> itself can use ranges.
+        if (end < start || (require.main === module && originals.has(url.pathname) && dest === 'empty')) {
+            res.writeHead(416, {'Content-Range': 'bytes */' + length}); res.end(); return;
+        }
         res.writeHead(206, {'Content-Range': `bytes ${start}-${end}/${length}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1});
         fs.createReadStream(file, {start, end}).pipe(res);
     } else { res.setHeader('Content-Length', length); fs.createReadStream(file).pipe(res); }
@@ -100,13 +111,17 @@ function gmShim() {
     window.GM_xmlhttpRequest = options => {
         const controller = new AbortController();
         nativeFetch(options.url, {method: options.method, headers: options.headers, body: options.data, signal: controller.signal})
-            .then(async response => options.onload({status: response.status, finalUrl: response.url, response: await response.arrayBuffer()}))
+            .then(async response => options.onload({status: response.status, finalUrl: response.url,
+                responseHeaders: [...response.headers].map(([name, value]) => name + ': ' + value).join('\r\n'),
+                response: await response.arrayBuffer()}))
             .catch(error => error.name === 'AbortError' ? options.onabort?.() : options.onerror?.());
         return {abort: () => controller.abort()};
     };
 }
 
-(async () => {
+module.exports = {root, fixture, ffmpeg, originals, requests, server, extensionShim, gmShim};
+
+if (require.main === module) (async () => {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
     const browser = await chromium.launch({executablePath: process.env.EMBY_TEST_BROWSER || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',

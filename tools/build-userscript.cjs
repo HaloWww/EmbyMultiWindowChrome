@@ -11,7 +11,7 @@ const header = `// ==UserScript==
 // @version      ${version}
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  从 Emby 详情页或播放页加入四画面，支持进度接续、网格与竖排、片段内存循环和缩放平移
+// @description  从 Emby 详情页或播放页加入四画面，支持进度接续、网格与竖排、MP4 原片缓存循环和缩放平移
 // @match        http://*/*
 // @match        https://*/*
 // @run-at       document-start
@@ -60,7 +60,8 @@ const output = releaseHeader + '\n(function () {\n\'use strict\';\n' +
         '\nconst Hls = (function () { const module = {exports:{}}; const exports = module.exports;\n' +
         read('hls.js') + '\nreturn module.exports; })();\n') +
     'function runPortraitFit() {\n' + read('portraitfit.js') + '\n}\n' +
-    'function runPlayer() {\n' + read('player.js').replace(/window\.Hls/g, 'Hls').replace('window.fetch.bind(window)', 'fetch') + '\n}\n' +
+    'function runPlayer() {\n' + read('original-clip.js') + '\n;\n' +
+    read('player.js').replace(/window\.Hls/g, 'Hls').replace('window.fetch.bind(window)', 'fetch') + '\n}\n' +
     'function runOptions() {\n' + read('options.js') + '\n}\n' +
     'function runEntry() {\n' + read('emby-entry.js') + '\n}\n' +
     read('userscript/runtime.js') + '\n})();\n';

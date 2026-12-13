@@ -40,6 +40,7 @@ healthy() {
     if [[ $mode != --remove-web ]]; then
         fetch "$endpoint/index.html" | grep -F 'data-multi-window="web"' >/dev/null || return 1
         fetch "$endpoint/portraitfit.js" | grep -F 'EmbyPortraitFit' >/dev/null || return 1
+        fetch "$endpoint/original-clip.js" | grep -F 'EmbyOriginalClip' >/dev/null || return 1
     fi
     if [[ $mode != --no-web ]]; then
         content=$(fetch "$base/web/index.html") || return 1

@@ -483,6 +483,10 @@
     }
 
     function releaseMediaCache(slot) {
+        if (slot.originalClip) {
+            URL.revokeObjectURL(slot.originalClip.url);
+            slot.originalClip = null;
+        }
         slot.mediaCacheEnabled = false;
         if (slot.mediaCache) {
             slot.mediaCache.clear();
@@ -868,7 +872,7 @@
             ItemId: slot.item.Id,
             MediaSourceId: slot.mediaSource.Id,
             PlaySessionId: slot.stream.playSessionId,
-            PositionTicks: Math.max(0, Math.round((video.currentTime || 0) * 10000000)),
+            PositionTicks: Math.max(0, Math.round(sourceTime(slot) * 10000000)),
             IsPaused: video.paused,
             IsMuted: video.muted,
             VolumeLevel: Math.round((video.volume == null ? 1 : video.volume) * 100),
@@ -936,6 +940,21 @@
         video.currentTime = Math.max(0, Number(milliseconds) / 1000 || 0);
     }
 
+    // Local MP4 time starts at the preceding keyframe. Keep UI, loop
+    // boundaries, server progress and handoff on the original timeline.
+    function sourceTime(slot, localTime) {
+        return (Number.isFinite(localTime) ? localTime : slot.video.currentTime || 0) +
+            (slot.originalClip ? slot.originalClip.offset : 0);
+    }
+
+    function seekSource(slot, ms) {
+        seekExact(slot.video, ms - (slot.originalClip ? slot.originalClip.offset * 1000 : 0));
+    }
+
+    function localClip(slot) {
+        return slot.originalClip || slot.clipOfflinePlaylist;
+    }
+
     function updateGrid() {
         var count = slots.size;
         empty.hidden = count > 0;
@@ -979,8 +998,20 @@
         }
     }
 
-    function canCache() {
+    function canCacheHls() {
         return !!(window.Hls && Hls.isSupported());
+    }
+
+    function canCacheOriginal(slot) {
+        if (typeof EmbyOriginalClip === 'undefined' || typeof Blob !== 'function' ||
+            typeof URL.createObjectURL !== 'function') return false;
+        if (!slot) return true;
+        return !!(slot.directStream && !isHlsStream(slot.directStream) && !slot.directPlaybackFailed &&
+            !slot.originalClipFailed && /^(mp4|mov|m4v)$/i.test(slot.mediaSource?.Container));
+    }
+
+    function canCache() {
+        return canCacheOriginal() || canCacheHls();
     }
 
     function clearDragState() {
@@ -1146,7 +1177,7 @@
         }
         var resumeMs = Number.isFinite(Number(startPositionMs)) ?
             Math.max(0, Number(startPositionMs)) :
-            Math.max(0, (slot.video.currentTime || 0) * 1000);
+            Math.max(0, sourceTime(slot) * 1000);
         var previousStream = slot.stream;
         slot.switchingStream = true;
         slot.fallbackStarted = !!automaticFallback;
@@ -1354,6 +1385,7 @@
         if (runtimeTicks > 0) {
             return runtimeTicks / 10000000;
         }
+        if (slot && slot.originalClip) return slot.originalClip.duration;
         var videoDuration = Number(slot && slot.video && slot.video.duration);
         return Number.isFinite(videoDuration) && videoDuration > 0 ?
             videoDuration : 0;
@@ -1479,10 +1511,10 @@
 
     function restoreOnlinePlayback(slot, reason, positionMs) {
         var resumeMs = Number.isFinite(positionMs) ? positionMs :
-            Math.max(0, slot.video.currentTime * 1000 || 0);
+            Math.max(0, sourceTime(slot) * 1000);
         // Cancelling a background prefetch leaves the visible online stream
         // intact. Do not start another transcode or lose its buffered data.
-        if (slot.clipCacheLoading && !slot.clipOfflinePlaylist && !slot.video.error &&
+        if (slot.clipCacheLoading && !localClip(slot) && !slot.video.error &&
             slot.playbackPhase !== 'hls-fatal' && slot.playbackPhase !== 'network-stalled') {
             cancelClipCache(slot, false);
             releaseMediaCache(slot);
@@ -2172,6 +2204,7 @@
     }
 
     function restartSegmentLoop(slot) {
+        if (slot.originalClip && slot.clipCacheLoading) return;
         if (!slot.activeSegment || slot.loopSeeking || slot.userPaused || slot.switchingStream || slot.stopped) {
             return;
         }
@@ -2181,7 +2214,7 @@
         });
         slot.loopSeeking = true;
         clearTimeout(slot.loopSeekTimer);
-        seekExact(slot.video, slot.activeSegment.startMs);
+        seekSource(slot, slot.activeSegment.startMs);
         // A seek itself makes HLS.js choose the required fragment. Repeatedly
         // stopping and restarting its controllers here races SourceBuffer
         // updates and can leave audio and video on different append cycles.
@@ -2223,9 +2256,7 @@
             }
             if (slot.activeSegment && !slot.loopSeeking && !video.seeking) {
                 var mediaTime = Number(metadata && metadata.mediaTime);
-                var currentMs = (
-                    Number.isFinite(mediaTime) ? mediaTime : video.currentTime
-                ) * 1000;
+                var currentMs = sourceTime(slot, mediaTime) * 1000;
                 if (currentMs < slot.activeSegment.startMs - 500 ||
                     currentMs >= slot.activeSegment.endMs) {
                     restartSegmentLoop(slot);
@@ -2273,6 +2304,12 @@
     }
 
     function canReuseClip(slot, segment) {
+        if (slot.originalClip) {
+            return slot.clipCacheReady && !slot.clipCacheLoading && !slot.switchingStream &&
+                !slot.video.error && slot.stream.url === slot.originalClip.url &&
+                segment.startMs >= slot.originalClip.start * 1000 - 0.001 &&
+                segment.endMs <= slot.originalClip.end * 1000 + 0.001;
+        }
         var offline = slot.clipOfflinePlaylist;
         if (!offline || slot.clipCacheLoading || !slot.clipCacheReady || !slot.mediaCacheEnabled ||
             slot.switchingStream || slot.recoveringCache || !slot.clipCacheProtectedKeys ||
@@ -2290,6 +2327,106 @@
             Array.from(slot.clipCacheProtectedKeys).every(function (key) { return slot.mediaCache.has(key); });
     }
 
+    function waitForOriginalFrame(video, signal) {
+        return new Promise(function (resolve, reject) {
+            var events = ['loadeddata', 'canplay', 'seeked', 'error'];
+            var timer = setTimeout(function () { finish(new Error('原片解码超时')); }, CLIP_READY_TIMEOUT_MS);
+            function finish(error) {
+                clearTimeout(timer);
+                events.forEach(function (name) { video.removeEventListener(name, check); });
+                signal.removeEventListener('abort', check);
+                if (error) reject(error);
+                else resolve();
+            }
+            function check() {
+                if (signal.aborted) return finish(new DOMException('取消缓存', 'AbortError'));
+                if (video.error) return finish(new Error('无法解码原片'));
+                if (!video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+                    video.videoWidth && video.videoHeight) finish();
+            }
+            events.forEach(function (name) { video.addEventListener(name, check); });
+            signal.addEventListener('abort', check);
+            check();
+        });
+    }
+
+    // A false result asks the caller to use its existing HLS path. Aborted
+    // operations belong to an old selection and must never start a session.
+    async function cacheOriginal(slot, segment) {
+        var startedAt = performance.now();
+        var generation = ++slot.clipCacheGeneration;
+        var controller = new AbortController();
+        slot.clipCacheController = controller;
+        slot.clipCacheLoading = true;
+        var timer = setTimeout(function () { controller.abort(); }, 30000);
+        function current() {
+            return !slot.stopped && slot.activeSegment === segment && slot.clipCacheGeneration === generation;
+        }
+        setSegmentCacheLabel(slot, '读取原片', '按需读取原文件，不进行转码');
+        setPlaybackStatus(slot, 'clip-cache', '正在读取原片索引…');
+        try {
+            var clip = await EmbyOriginalClip.create({
+                url: slot.directStream.url,
+                start: segment.startMs / 1000, end: segment.endMs / 1000,
+                limit: slot.mediaCacheLimitBytes, signal: controller.signal,
+                progress: function (loaded, length) {
+                    if (!current()) return;
+                    clearTimeout(timer);
+                    timer = setTimeout(function () { controller.abort(); }, 30000);
+                    var elapsed = Math.max(0.001, (performance.now() - startedAt) / 1000);
+                    slot.status.textContent = '正在缓存原片 · ' + Math.floor(loaded * 100 / length) +
+                        '% · ' + formatBytes(loaded / elapsed) + '/s';
+                }
+            });
+            clearTimeout(timer);
+            if (!current()) return true;
+            if (clip.blob.size > slot.mediaCacheLimitBytes) throw new RangeError('原片超过单画面缓存上限');
+            var resume = sourceTime(slot);
+            if (resume < clip.start || resume >= clip.end - 0.15) resume = clip.start;
+            var url = URL.createObjectURL(clip.blob);
+            slot.originalClip = {url: url, offset: clip.offset, duration: clip.duration, start: clip.start, end: clip.end};
+            slot.clipCacheBytes = clip.blob.size;
+            var stream = Object.assign({}, slot.directStream, {url: url, nativeTrial: false});
+            await switchSlotStream(slot, stream, '正在打开原片缓存…', false, (resume - clip.offset) * 1000, true);
+            if (!current()) return true;
+            await waitForOriginalFrame(slot.video, controller.signal);
+            if (!current()) return true;
+            slot.clipCacheReady = true;
+            var seconds = Math.max(0.001, (performance.now() - startedAt) / 1000);
+            var summary = formatBytes(slot.clipCacheBytes) + ' · 平均 ' + formatBytes(slot.clipCacheBytes / seconds) + '/s';
+            setSegmentCacheLabel(slot, '✓ 原片内存', '原片已缓存，无需转码 · ' + summary);
+            showTransientPlaybackStatus(slot, 'memory-ready', '原片缓存已就绪 · ' + summary);
+            return true;
+        } catch (error) {
+            if (!current()) return true;
+            diagnosticLog('original-clip-unavailable', {reason: error.message}, 'warn');
+            if (slot.originalClip) {
+                // Restore direct playback before starting any secondary cache.
+                slot.originalClipFailed = true;
+                var restoring = restoreOnlinePlayback(slot, '无法播放原片缓存，正在恢复在线循环…', segment.startMs);
+                var restoringGeneration = slot.clipCacheGeneration;
+                await restoring;
+                if (slot.activeSegment === segment && !slot.stopped && settings.mediaCacheMode !== 'off' &&
+                    slot.clipCacheGeneration === restoringGeneration && canCacheHls() && slot.cacheStreamTemplate) {
+                    await cacheActiveSegment(slot);
+                }
+                return true;
+            }
+            if (error instanceof RangeError && /超过单画面/.test(error.message)) {
+                setSegmentCacheLabel(slot, '在线', '原片超过单画面缓存上限');
+                showTransientPlaybackStatus(slot, 'online', '原片超过缓存上限，保留原画质在线循环');
+                return true;
+            }
+            return false;
+        } finally {
+            clearTimeout(timer);
+            if (current()) {
+                slot.clipCacheLoading = false;
+                slot.clipCacheController = null;
+            }
+        }
+    }
+
     async function cacheActiveSegment(slot) {
         var segment = slot.activeSegment;
         if (!segment || slot.stopped) {
@@ -2297,9 +2434,9 @@
         }
         if (canReuseClip(slot, segment)) {
             cancelLoopSeek(slot);
-            seekExact(slot.video, segment.startMs);
+            seekSource(slot, segment.startMs);
             slot.video.play().catch(function () {});
-            setSegmentCacheLabel(slot, '✓ 内存', '已复用当前画面的内存片段');
+            setSegmentCacheLabel(slot, slot.originalClip ? '✓ 原片内存' : '✓ 内存', '已复用当前画面的内存片段');
             showTransientPlaybackStatus(slot, 'memory-ready', '已复用内存片段，无需重新转码');
             return;
         }
@@ -2313,12 +2450,7 @@
             state: diagnosticSlotState(slot)
         });
         var cacheTemplate = slot.cacheStreamTemplate || slot.cacheStream;
-        if (!cacheTemplate || !isHlsStream(cacheTemplate)) {
-            showToast('当前视频没有可用于片段缓存的 HLS 流。', 4800);
-            return;
-        }
-        cacheTemplate.isHls = true;
-        var wasOffline = !!slot.clipOfflinePlaylist;
+        var wasOffline = !!localClip(slot);
         cancelClipCache(slot, false);
         releaseMediaCache(slot);
         slot.forceClipCache = false;
@@ -2349,6 +2481,13 @@
             seekExact(slot.video, segment.startMs);
             slot.video.play().catch(function () {});
         }
+        if (canCacheOriginal(slot) && await cacheOriginal(slot, segment)) return;
+        if (!isHlsStream(cacheTemplate) || !canCacheHls()) {
+            setSegmentCacheLabel(slot, '在线', '当前媒体不支持片段缓存');
+            showTransientPlaybackStatus(slot, 'online', '无法使用本地片段，继续在线循环');
+            return;
+        }
+        cacheTemplate.isHls = true;
         // Keep the visible pane on its current online stream. The cache uses a
         // separate HLS PlaySessionId and starts before the guard window, so
         // Emby only sees one forward-moving consumer for that transcode.
@@ -2621,9 +2760,7 @@
 
     function updatePreview(slot, value) {
         var percent = Math.max(0, Math.min(1, Number(value) / 1000 || 0));
-        var runtimeTicks = Number(slot.item.RunTimeTicks) ||
-            Number(slot.mediaSource.RunTimeTicks) ||
-            (Number.isFinite(slot.video.duration) ? slot.video.duration * 10000000 : 0);
+        var runtimeTicks = mediaDurationSeconds(slot) * 10000000;
         var ticks = Math.max(0, runtimeTicks * percent);
         var thumbnail = findEntry(slot.thumbnails, ticks, 'PositionTicks');
         var chapter = findEntry(slot.chapters, ticks, 'StartPositionTicks');
@@ -2670,9 +2807,9 @@
         if (!slot.stopped && !slot.switchingStream &&
             (slot.restartHls || slot.video.error || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'network-stalled')) {
             var resumeMs = slot.activeSegment ? slot.activeSegment.startMs :
-                (slot.video.ended ? 0 : slot.video.currentTime * 1000);
+                (slot.video.ended ? 0 : sourceTime(slot) * 1000);
             cancelLoopSeek(slot);
-            if (isHlsStream(slot.stream)) {
+            if (isHlsStream(slot.stream) || slot.originalClip) {
                 // Do not try to resume a failed or expired transcode.
                 restoreOnlinePlayback(slot, '正在重新连接…', resumeMs).catch(function () {
                     setPlaybackStatus(slot, 'hls-fatal', '重新连接失败，轻触画面重试');
@@ -2908,20 +3045,21 @@
             if (slot.activeSegment) {
                 resumeFinishedSlot(slot);
                 slot.userPaused = false;
-                if ((settings.mediaCacheMode === 'off' || !canCache() ||
-                    !isHlsStream(slot.cacheStreamTemplate)) && !slot.clipOfflinePlaylist && !slot.clipCacheLoading) {
+                var enabled = settings.mediaCacheMode !== 'off' && (canCacheOriginal(slot) ||
+                    (canCacheHls() && isHlsStream(slot.cacheStreamTemplate)));
+                if (!enabled && !localClip(slot) && !slot.clipCacheLoading) {
                     // Reuse the active online session, including native Safari HLS.
                     if (!slot.restartHls) seekExact(video, slot.activeSegment.startMs);
                     requestUserPlayback(slot);
                     setSegmentCacheLabel(slot, '在线', '正在在线循环');
-                } else if (settings.mediaCacheMode === 'off') {
+                } else if (!enabled) {
                     restoreOnlinePlayback(slot, '正在恢复在线循环…', slot.activeSegment.startMs)
                         .then(function () { if (!slot.userPaused) video.play().catch(function () {}); })
                         .catch(function (error) { showToast(error.message, 4800); });
                 } else {
-                    cacheActiveSegment(slot);
+                    cacheActiveSegment(slot).catch(function (error) { showToast(error.message, 4800); });
                 }
-            } else if (slot.clipOfflinePlaylist || slot.clipCacheLoading) {
+            } else if (localClip(slot) || slot.clipCacheLoading) {
                 restoreOnlinePlayback(slot, '正在恢复在线播放…')
                     .catch(function (error) { showToast(error.message, 4800); });
             }
@@ -2949,13 +3087,13 @@
         seekSlider.addEventListener('input', function () {
             updatePreview(slot, seekSlider.value);
             if (Number.isFinite(video.duration) && video.duration > 0) {
-                var seekDuration = slot.clipOfflinePlaylist ? mediaDurationSeconds(slot) : video.duration;
+                var seekDuration = localClip(slot) ? mediaDurationSeconds(slot) : video.duration;
                 var seconds = seekDuration * Number(seekSlider.value) / 1000;
-                if (slot.clipOfflinePlaylist && slot.activeSegment) {
+                if (localClip(slot) && slot.activeSegment) {
                     seconds = Math.max(slot.activeSegment.startMs / 1000,
                         Math.min(slot.activeSegment.endMs / 1000 - 0.05, seconds));
                 }
-                seekExact(video, seconds * 1000);
+                seekSource(slot, seconds * 1000);
             }
         });
         seekSlider.addEventListener('change', function () {
@@ -2982,17 +3120,17 @@
             if ((typeof video.requestVideoFrameCallback !== 'function' ||
                 performance.now() - (slot.lastSegmentFrameAt || 0) > 500) &&
                 slot.activeSegment && !slot.loopSeeking && !video.seeking) {
-                var currentMs = video.currentTime * 1000;
+                var currentMs = sourceTime(slot) * 1000;
                 if (currentMs < slot.activeSegment.startMs - 500 ||
                     currentMs >= slot.activeSegment.endMs) {
                     restartSegmentLoop(slot);
                 }
             }
-            var displayDuration = slot.clipOfflinePlaylist ? mediaDurationSeconds(slot) : video.duration;
-            time.textContent = formatTime(video.currentTime) +
+            var displayDuration = localClip(slot) ? mediaDurationSeconds(slot) : video.duration;
+            time.textContent = formatTime(sourceTime(slot)) +
                 (Number.isFinite(displayDuration) ? ' / ' + formatTime(displayDuration) : '');
             if (!slot.seekDragging && Number.isFinite(displayDuration) && displayDuration > 0) {
-                seekSlider.value = String(Math.round(video.currentTime / displayDuration * 1000));
+                seekSlider.value = String(Math.round(sourceTime(slot) / displayDuration * 1000));
             }
         });
         video.addEventListener('playing', function () {
@@ -3037,6 +3175,10 @@
                         source: 'network',
                         state: diagnosticSlotState(slot)
                     }, 'warn');
+                    return;
+                }
+                if (slot.originalClip) {
+                    setPlaybackStatus(slot, 'decode-waiting', '正在解码原片缓存…');
                     return;
                 }
                 var range = bufferedRangeAt(video, video.currentTime || 0);
@@ -3117,6 +3259,15 @@
                 state: diagnosticSlotState(slot)
             }, 'error');
             if (slot.switchingStream) {
+                return;
+            }
+            if (slot.originalClip) {
+                if (!slot.clipCacheLoading && !slot.stopped) {
+                    slot.originalClipFailed = true;
+                    restoreOnlinePlayback(slot, '原片缓存解码失败，正在恢复在线循环…',
+                        slot.activeSegment && slot.activeSegment.startMs)
+                        .catch(function (error) { setPlaybackStatus(slot, 'media-error', error.message); });
+                }
                 return;
             }
             if (slot.cacheStream && slot.stream.nativeTrial &&
@@ -3436,6 +3587,8 @@
             clipCacheProtectedKeys: null,
             clipCacheWindow: null,
             clipOfflinePlaylist: null,
+            originalClip: null,
+            originalClipFailed: false,
             recoveringCache: false,
             directPlaybackFailed: false,
             segmentFrameCallbackId: null,
@@ -3588,7 +3741,7 @@
                 'off' : 'memory';
             if (settings.mediaCacheMode === 'off') {
                 slots.forEach(function (slot) {
-                    if (!slot.activeSegment || !slot.clipOfflinePlaylist && !slot.clipCacheLoading) {
+                    if (!slot.activeSegment || !localClip(slot) && !slot.clipCacheLoading) {
                         return;
                     }
                     restoreOnlinePlayback(slot, '片段缓存已关闭 · 正在恢复在线播放…')
@@ -3603,7 +3756,7 @@
             slots.forEach(function (slot) {
                 slot.mediaCacheLimitBytes =
                     settings.mediaCacheLimitMb * 1024 * 1024;
-                if (!trimMediaCache(slot, slot.clipCacheProtectedKeys) &&
+                if ((slot.clipCacheBytes > slot.mediaCacheLimitBytes || !trimMediaCache(slot, slot.clipCacheProtectedKeys)) &&
                     (slot.clipCacheReady || slot.clipCacheLoading)) {
                     restoreOnlinePlayback(slot, '缓存超过新容量上限 · 正在恢复在线播放…')
                         .catch(function (error) { showToast(error.message, 4800); });

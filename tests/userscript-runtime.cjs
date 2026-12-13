@@ -129,7 +129,88 @@ async function checkJoinResults(entry, other, player, target) {
     assert.ok(!values.has(signal));
     assert.equal(watchers.get(signal).length, listenerCount);
 }
+
+async function checkGmMediaFetch() {
+    const {sandbox} = createContext('http://127.0.0.1/web/index.html');
+    const bounded = {headers: {Range: 'bytes=12-123'}, maxResponseBytes: 112, credentials: 'omit'};
+    function start(options = bounded, immediately) {
+        const mock = {aborts: 0};
+        sandbox.GM_xmlhttpRequest = callbacks => {
+            mock.callbacks = callbacks;
+            immediately?.(callbacks);
+            return {abort() {
+                mock.aborts++;
+                callbacks.onabort();
+            }};
+        };
+        sandbox.options = options;
+        mock.result = vm.runInContext('gmFetch("https://media.invalid/video.mp4", options)', sandbox);
+        return mock;
+    }
+    const media = start();
+    assert.equal(media.callbacks.headers.range, 'bytes=12-123');
+    assert.equal(media.callbacks.anonymous, true);
+    const responseHeaders = [
+        'Content-Range: bytes 12-123/8589934592', 'CONTENT-LENGTH: 112',
+        'Content-Type: video/mp4', 'Accept-Ranges: bytes', 'Content-Encoding: identity',
+        'ETag: "a:b"', 'Last-Modified: Wed, 01 Jan 2025 00:00:00 GMT',
+        'Set-Cookie: private', 'X-Emby-Token: private', 'Location: /file?api_key=private'
+    ].join('\r\n');
+    media.callbacks.onreadystatechange({readyState: 2, status: 206, responseHeaders});
+    media.callbacks.onprogress({loaded: 112, total: 112});
+    media.callbacks.onload({status: 206, responseHeaders, finalUrl: 'https://media.invalid/data',
+        response: new Uint8Array(112).fill(42).buffer});
+    const response = await media.result;
+    assert.equal(response.status, 206);
+    assert.equal(response.url, 'https://media.invalid/data');
+    assert.deepEqual(Object.fromEntries(response.headers), {
+        'accept-ranges': 'bytes', 'content-encoding': 'identity', 'content-length': '112',
+        'content-range': 'bytes 12-123/8589934592', 'content-type': 'video/mp4',
+        etag: '"a:b"', 'last-modified': 'Wed, 01 Jan 2025 00:00:00 GMT'
+    });
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array(112).fill(42));
+    assert.equal(media.aborts, 0);
+
+    for (const [handler, event] of [
+        ['onreadystatechange', {readyState: 2, status: 200}],
+        ['onreadystatechange', {readyState: 2, status: 206, responseHeaders: 'content-length: 8589934592'}],
+        ['onreadystatechange', {readyState: 2, status: 206, responseHeaders: 'Content-Range: bytes 12-124/8589934592'}],
+        ['onprogress', {status: 200, loaded: 1}],
+        ['onprogress', {loaded: 113}],
+        ['onprogress', {loaded: 1, total: 113}],
+        ['onload', {status: 206, response: new ArrayBuffer(113)}],
+        ['onload', {status: 200, response: new ArrayBuffer(112)}]
+    ]) {
+        const download = start();
+        download.callbacks[handler](event);
+        assert.equal(download.aborts, 1, handler + ' must immediately stop an invalid response');
+        // A manager might still deliver the final callback after abort.
+        download.callbacks.onload({status: 206, response: new ArrayBuffer(112)});
+        await assert.rejects(download.result, event.status === 200 ? /字节范围/ : /内存上限/);
+    }
+    const sync = start(bounded, callbacks => callbacks.onreadystatechange({readyState: 2, status: 200}));
+    assert.equal(sync.aborts, 1, 'Stop even if headers arrive before the GM handle');
+    await assert.rejects(sync.result, /字节范围/);
+    const controller = new AbortController();
+    const stopped = start({...bounded, signal: controller.signal});
+    controller.abort();
+    assert.equal(stopped.aborts, 1);
+    await assert.rejects(stopped.result, {name: 'AbortError'});
+    const preCancelled = start({...bounded, signal: controller.signal});
+    await assert.rejects(preCancelled.result, {name: 'AbortError'});
+    assert.equal(preCancelled.callbacks, undefined, 'No GM request for a pre-cancelled signal');
+    const manifest = start({});
+    manifest.callbacks.onload({status: 200, response: new TextEncoder().encode('#EXTM3U').buffer});
+    assert.equal(await (await manifest.result).text(), '#EXTM3U', 'Ordinary manifests still accept HTTP 200');
+    const post = start({method: 'POST', body: 'mock'});
+    assert.equal(post.callbacks.method, 'POST');
+    assert.equal(post.callbacks.data, 'mock');
+    post.callbacks.onload({status: 204});
+    assert.equal((await post.result).status, 204);
+}
 (async () => {
+    await checkGmMediaFetch();
+    console.log('GM range headers, download limits, cancellation and ordinary responses: OK');
     const entry = createContext('http://127.0.0.1/web/index.html');
     assert.deepEqual(entry.events, ['emby-multiwindow-userscript-ready']);
     const serverPlayer = createContext('http://127.0.0.1/proxy/emby/MultiWindow/index.html');
