@@ -497,14 +497,14 @@ test('shared viewport retains clipping until its final zoomed video is reset and
     assert.equal(host.style.getPropertyValue('overflow'), 'visible');
 });
 
-test('loading version 2.1 replaces the previous API once; loading the same version again is idempotent', () => {
+test('loading version 2.2 replaces the previous API once; loading the same version again is idempotent', () => {
     const doc = new Doc(); const pair = addVideo(doc); const win = doc.defaultView;
     let removed = 0, oldAttach = 0;
     win.EmbyPortraitFit = { version: '2.0.0', attach() { oldAttach++; }, detach(target) { assert.equal(target, doc); removed++; } };
     const context = vm.createContext({ window: win, document: doc, console, WeakMap, JSON, isFinite });
     const source = fs.readFileSync(path.join(__dirname, '../portraitfit.js'), 'utf8');
     vm.runInContext(source, context);
-    assert.equal(removed, 1); assert.equal(oldAttach, 0); assert.equal(win.EmbyPortraitFit.version, '2.1.0');
+    assert.equal(removed, 1); assert.equal(oldAttach, 0); assert.equal(win.EmbyPortraitFit.version, '2.2.0');
     const count = pair.video.listenerCount() + doc.listenerCount();
     vm.runInContext(source, context);
     assert.equal(pair.video.listenerCount() + doc.listenerCount(), count);
@@ -539,6 +539,47 @@ function wheel(doc, video, values = {}) {
 function middleDown(doc, video, values = {}) {
     return doc.dispatch('pointerdown', { target: video, clientX: 400, clientY: 400, button: 1, buttons: 4, pointerType: 'mouse', ...values });
 }
+
+test('two fingers zoom around their midpoint, lifting one allows panning, and cancel clears it', () => {
+    const { api, doc, video } = squareHarness();
+    const touch = (type, pointerId, clientX, clientY = 400) => doc.dispatch(type, {
+        target: video, pointerType: 'touch', pointerId, clientX, clientY
+    });
+    touch('pointerdown', 1, 300);
+    touch('pointerdown', 2, 500);
+    touch('pointermove', 1, 200);
+    touch('pointermove', 2, 600);
+    assert.equal(api.getState(video).zoom, 2);
+    const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8);
+    near(api.getState(video).x, 50);
+    near(api.getState(video).y, 50);
+    touch('pointerup', 2, 600);
+    touch('pointermove', 1, 400, 200);
+    near(api.getState(video).x, 25);
+    near(api.getState(video).y, 75);
+    touch('pointercancel', 1, 400, 200);
+    touch('pointermove', 1, 320, 300);
+    near(api.getState(video).x, 25);
+    near(api.getState(video).y, 75);
+});
+
+test('touch pointers in different panes cannot form a pinch or target an inert player', () => {
+    const { api, doc, video, host } = squareHarness();
+    host.rect = video.rect = { left: 0, top: 0, width: 400, height: 400 };
+    const next = addVideo(doc, 'tile');
+    next.host.rect = next.video.rect = { left: 400, top: 0, width: 400, height: 400 };
+    api.attach(doc);
+    for (const [target, pointerId, clientX] of [[video, 1, 200], [next.video, 2, 600]]) {
+        doc.dispatch('pointerdown', {target, pointerId, clientX, clientY: 200, pointerType: 'touch'});
+    }
+    doc.dispatch('pointermove', {target: video, pointerId: 1, clientX: 100, clientY: 200, pointerType: 'touch'});
+    assert.equal(api.getState(video).zoom, 1);
+    assert.equal(api.getState(next.video).zoom, 1);
+    host.setAttribute('inert', '');
+    api.attach(doc);
+    assert.equal(wheel(doc, video, {clientX: 100, clientY: 100}).prevented, false);
+    assert.equal(api.getState(video).zoom, 1);
+});
 
 test('wheel zooms only the hovered video, saves preferences and leaves playback and the editor unchanged', () => {
     const { api, doc, video, host } = squareHarness();

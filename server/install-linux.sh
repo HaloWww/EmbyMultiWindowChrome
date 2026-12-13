@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
 plugin=Emby.Plugins.MultiWindow.dll
+# The Web entry scripts are unchanged since 1.1.0. Preserve existing HTML.
 version=1.1.0
 data=${EMBY_DATA_DIR:-/var/lib/emby}
 index="${EMBY_WEB_DIR:-/opt/emby-server/system/dashboard-ui}/index.html"
@@ -38,6 +39,7 @@ healthy() {
     fetch "$base/emby/System/Info/Public" | grep '"Version"' >/dev/null || return 1
     if [[ $mode != --remove-web ]]; then
         fetch "$endpoint/index.html" | grep -F 'data-multi-window="web"' >/dev/null || return 1
+        fetch "$endpoint/portraitfit.js" | grep -F 'EmbyPortraitFit' >/dev/null || return 1
     fi
     if [[ $mode != --no-web ]]; then
         content=$(fetch "$base/web/index.html") || return 1

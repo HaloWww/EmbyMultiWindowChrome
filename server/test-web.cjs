@@ -54,6 +54,95 @@ async function run(engine) {
     }
     const film = n => page.locator('.film').filter({hasText: 'Studio 0' + n});
     const controls = () => page.locator('#stage').dispatchEvent('pointermove');
+    const zoomButtons = page.locator('.embyPortraitFitToggle');
+    const zoomPanel = page.locator('.embyPortraitFitPanel:visible');
+    async function checkControls(count) {
+        await controls();
+        // The zoom controls float outside the tiles. Match by screen position,
+        // not load order, and check the actual touch target after rotation.
+        await page.waitForFunction(n => {
+            const tiles = [...document.querySelectorAll('.tile')];
+            const toggles = [...document.querySelectorAll('.embyPortraitFitToggle')];
+            return tiles.length === n && toggles.length === n && tiles.every(tile => {
+                const box = tile.getBoundingClientRect();
+                return toggles.some(toggle => {
+                    const r = toggle.getBoundingClientRect();
+                    return r.width && r.height && r.left >= box.left && r.right <= box.right &&
+                        r.top >= box.top && r.bottom <= box.bottom;
+                });
+            });
+        }, count);
+        const blocked = await page.evaluate(() => {
+            const selectors = '.embyPortraitFitToggle, .tile .play, .tile .mute, .tile .drag-handle,' +
+                ' .tile .close, .tile .seek input, .tile .segments select:enabled, #windowTools button:not([hidden])';
+            return [...document.querySelectorAll(selectors)].filter(button => {
+                const r = button.getBoundingClientRect();
+                return !button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+            }).map(button => button.id || button.className || button.parentElement.className);
+        });
+        assert.deepEqual(blocked, [], 'Unreachable player controls: ' + blocked.join(', '));
+    }
+    async function checkDualZoom() {
+        await checkControls(2);
+        const topButton = await zoomButtons.evaluateAll(nodes => nodes.findIndex(node =>
+            node.getBoundingClientRect().top < document.querySelector('.tile').getBoundingClientRect().bottom));
+        await zoomButtons.nth(topButton).tap();
+        const range = zoomPanel.getByRole('slider', {name: '缩放倍率'});
+        const picture = () => page.locator('.tile video').evaluateAll(videos => videos.map(v => [
+            getComputedStyle(v).objectFit, Math.round(v.getBoundingClientRect().width / v.clientWidth * 100)
+        ]));
+        await zoomPanel.getByRole('button', {name: '铺满画面'}).tap();
+        await range.fill('200');
+        assert.deepEqual(await picture(), [['cover', 200], ['contain', 100]]);
+        await snap('zoom');
+        await zoomPanel.getByRole('button', {name: '适应画面'}).tap();
+        assert.deepEqual(await picture(), [['contain', 200], ['contain', 100]]);
+        await zoomPanel.locator('.embyPortraitFitReset').tap();
+        assert.equal(await range.inputValue(), '100');
+        assert.deepEqual(await picture(), [['contain', 100], ['contain', 100]]);
+        await zoomPanel.locator('.embyPortraitFitClose').tap();
+        await zoomPanel.waitFor({state: 'hidden'});
+        const pinch = await page.evaluate(() => {
+            const video = document.querySelector('.tile video');
+            const touch = (type, pointerId, clientX) => video.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, pointerId, pointerType: 'touch', clientX, clientY: 200
+            }));
+            touch('pointerdown', 101, 145);
+            touch('pointerdown', 102, 245);
+            touch('pointermove', 101, 95);
+            touch('pointermove', 102, 295);
+            touch('pointerup', 102, 295);
+            const center = EmbyPortraitFit.getState(video);
+            touch('pointermove', 101, 140);
+            touch('pointerup', 101, 140);
+            return [center.zoom, center.x, EmbyPortraitFit.getState(video).x, getComputedStyle(video).touchAction];
+        });
+        assert.equal(pinch[0], 2);
+        assert.ok(pinch[2] < pinch[1]);
+        assert.equal(pinch[3], 'none');
+        assert.deepEqual(await picture(), [['contain', 200], ['contain', 100]]);
+        await controls();
+        await zoomButtons.nth(topButton).tap();
+        await zoomPanel.locator('.embyPortraitFitDrag').tap();
+        assert.equal(await range.isVisible(), false);
+        await zoomPanel.locator('.embyPortraitFitDrag').tap();
+        await zoomPanel.locator('.embyPortraitFitReset').tap();
+        await zoomPanel.locator('.embyPortraitFitClose').tap();
+        await playing(2);
+    }
+    async function checkQuadZoom() {
+        await checkControls(4);
+        for (let i = 0; i < 4; i++) {
+            await controls();
+            const button = zoomButtons.nth(i);
+            await button.tap();
+            await zoomPanel.waitFor();
+            assert.equal(await button.getAttribute('aria-expanded'), 'true');
+            await zoomPanel.locator('.embyPortraitFitClose').tap();
+            await zoomPanel.waitFor({state: 'hidden'});
+        }
+        await controls();
+    }
     try {
         await page.goto(base + 'index.html');
         await page.waitForSelector('#submitLogin:enabled');
@@ -83,6 +172,7 @@ async function run(engine) {
         assert.deepEqual(await page.locator('video').evaluateAll(v => v.map(video => video.muted)), [false, true]);
         await page.locator('.mute').first().tap();
         await snap('dual');
+        await checkDualZoom();
         await page.setViewportSize({width: 844, height: 390});
         await page.waitForFunction(() => document.querySelectorAll('.tile')[1].offsetLeft > 300);
         await controls();
@@ -95,10 +185,12 @@ async function run(engine) {
         await playing(4);
         await controls();
         await snap('landscape');
+        await checkQuadZoom();
         await page.setViewportSize({width: 390, height: 844});
         await page.waitForFunction(() => document.querySelectorAll('.tile')[3].offsetTop > 580);
         await controls();
         await snap('quad');
+        await checkQuadZoom();
         assert.equal(await page.locator('.tile').evaluateAll(nodes => nodes.some(n => n.scrollWidth > n.clientWidth + 1)), false);
         await page.tap('#newWindow');
         await film(2).tap();

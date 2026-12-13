@@ -265,3 +265,82 @@ select option { background: #1b222b; }
     .volume { display: none; }
     .time { font-size: 10px; white-space: normal; text-align: right; }
 }
+
+/* The icon follows its own tile. Keep the editor outside the video crop. */
+#stage .embyPortraitFitTools {
+    position: fixed;
+    z-index: 9;
+    color: white;
+    font: 14px/1.4 system-ui, sans-serif;
+}
+#stage .embyPortraitFitTools.is-open { z-index: 12; }
+#stage .embyPortraitFitTools button {
+    min-height: 36px;
+    background: #29323b;
+    border: 1px solid #ffffff1c;
+    border-radius: 9px;
+    color: #f3f6f8;
+    padding: 6px 9px;
+}
+#stage .embyPortraitFitTools button[aria-pressed="true"] {
+    background: #19483d;
+    color: var(--accent);
+    border-color: #9aeacb66;
+}
+#stage .embyPortraitFitTools .embyPortraitFitToggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 38px;
+    padding: 0;
+    width: 38px;
+    border-radius: 50%;
+    background-color: #0b0e12ba;
+    font-size: 0;
+}
+#stage .embyPortraitFitToggle::before {
+    content: "";
+    width: 20px;
+    height: 20px;
+    background: currentColor;
+    --lens: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-width='2'%3E%3Ccircle cx='10' cy='10' r='7.3'/%3E%3Cpath d='M15.5 15.5 21 21M10 7v6M7 10h6'/%3E%3C/svg%3E");
+    -webkit-mask: var(--lens) center/contain no-repeat;
+    mask: var(--lens) center/contain no-repeat;
+}
+#stage .tile .title { padding-left: 84px; }
+@container (max-width: 320px) {
+    #stage .tile .title { padding: 8px 48px 12px 8px; }
+}
+#stage .embyPortraitFitPanel {
+    inset: auto;
+    left: max(10px, env(safe-area-inset-left));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    width: min(340px, calc(100vw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height: calc(100% - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    padding: 14px;
+    background: #11181ff5;
+    border-radius: 16px;
+    border: 1px solid #ffffff29;
+    overscroll-behavior: contain;
+}
+#stage .is-lower .embyPortraitFitPanel { bottom: auto; top: max(10px, env(safe-area-inset-top)); }
+@media (min-aspect-ratio: 1/1) {
+    #stage .embyPortraitFitTools:not(.is-right) .embyPortraitFitPanel {
+        left: auto;
+        right: max(10px, env(safe-area-inset-right));
+    }
+}
+#stage .embyPortraitFitHeading { font-size: 16px; line-height: 36px; margin-bottom: 8px; }
+#stage .embyPortraitFitClose { width: 36px; font-size: 22px; border-radius: 50%; }
+#stage .embyPortraitFitModes button, #stage .embyPortraitFitPresets button { flex: 1; }
+#stage .embyPortraitFitPresets button { padding-inline: 2px; white-space: nowrap; font-size: 13px; }
+#stage .embyPortraitFitPanel label { display: grid; grid-template-columns: 1fr; color: #c4d3dc; }
+#stage .embyPortraitFitPanel input[type="range"] { height: 26px; margin: 1px 0; accent-color: var(--accent); }
+#stage .embyPortraitFitHint { color: #c4d3dc; margin-top: 10px; }
+#stage .is-editing .embyPortraitFitPanel { width: auto; padding: 6px; }
+#stage .is-editing .embyPortraitFitPanel > :not(.embyPortraitFitDrag) { display: none; }
+#stage .is-editing .embyPortraitFitDrag { width: auto; }
+@media (pointer: coarse) {
+    #stage .embyPortraitFitHint { display: none; }
+}

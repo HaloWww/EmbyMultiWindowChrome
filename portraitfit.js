@@ -2,7 +2,7 @@
     'use strict';
 
     if (window.EmbyPortraitFit && typeof window.EmbyPortraitFit.attach === 'function') {
-        if (window.EmbyPortraitFit.version === '2.1.0') {
+        if (window.EmbyPortraitFit.version === '2.2.0') {
             window.EmbyPortraitFit.attach(document);
             return;
         }
@@ -60,6 +60,9 @@
     }
 
     function save(controller) {
+        // Each server pane starts at 1x. The native Emby page can run
+        // Segment Loop under the same origin with its own preferences.
+        if (controller.context.web) return;
         try {
             controller.doc.defaultView.localStorage.setItem(storageKey,
                 JSON.stringify({ mode: controller.mode, x: controller.x, y: controller.y, zoom: controller.zoom }));
@@ -77,6 +80,7 @@
 
     function visible(video) {
         if (!video.isConnected || !video.getClientRects().length) return false;
+        if (video.closest('[inert]')) return false;
         for (var node = video; node && node.nodeType === 1; node = node.parentElement) {
             if (node.hidden || node.getAttribute('aria-hidden') === 'true' || node.classList.contains('hide')) return false;
         }
@@ -183,6 +187,7 @@
     }
 
     function finishDrag(controller, allowAuxclick) {
+        if (controller.touches) controller.touches.clear();
         var drag = controller.drag;
         controller.drag = null;
         if (controller.context.middleAux && controller.context.middleAux.controller === controller) controller.context.middleAux = null;
@@ -241,12 +246,16 @@
             listen(root, name, function (event) { event.stopPropagation(); }, false, cleanup);
         });
         var toggle = button(doc, '画面缩放', function () {
+            controller.context.items.forEach(function (other) {
+                if (other !== controller && other.open) closePanel(other);
+            });
             controller.anchor = !controller.open ? controller.ui.toggle.getBoundingClientRect() : null;
             controller.open = !controller.open;
             if (!controller.open) { controller.editing = false; finishDrag(controller); }
             update(controller);
         }, cleanup);
         toggle.className = 'embyPortraitFitToggle';
+        toggle.title = '画面缩放';
         toggle.setAttribute('aria-label', '画面缩放与裁切位置');
         toggle.setAttribute('aria-expanded', 'false');
         var panel = doc.createElement('div');
@@ -307,6 +316,24 @@
         var doc = controller.doc, ui = controller.ui;
         var full = doc.fullscreenElement || doc.webkitFullscreenElement;
         var tile = controller.video.closest('.tile');
+        if (controller.context.web && tile) {
+            // Keep the panel outside the clipped tile, including in fullscreen.
+            var stage = tile.closest('#stage');
+            if (!stage) return;
+            if (ui.root.parentNode !== stage) stage.appendChild(ui.root);
+            var narrow = rect.width <= 320;
+            ui.root.classList.toggle('is-open', controller.open);
+            ui.root.classList.toggle('is-editing', controller.editing);
+            ui.root.classList.toggle('is-narrow', narrow);
+            ui.root.classList.toggle('is-lower', rect.top + rect.height / 2 > stage.clientHeight / 2);
+            ui.root.classList.toggle('is-right', rect.left + rect.width / 2 > stage.clientWidth / 2);
+            ui.root.style.left = (narrow ? rect.right - 44 : rect.left + 39) + 'px';
+            ui.root.style.top = (rect.top + (narrow ? 42 : 4)) + 'px';
+            ui.toggle.setAttribute('aria-label', '画面缩放 · ' + tile.getAttribute('aria-label'));
+            hidden(ui.root, !controller.visible || (stage.classList.contains('controls-hidden') && !controller.open) ||
+                full === controller.video);
+            return;
+        }
         var nativePlayer = controller.video.closest('.htmlVideoPlayerContainer');
         var toolbar = nativePlayer && !tile ? Array.prototype.slice.call(doc.querySelectorAll('.videoOsdBottom-buttons-topright')).filter(function (node) {
             return node.getClientRects().length;
@@ -354,6 +381,7 @@
         }
         var view = viewport(video), rect = view.rect;
         controller.visible = visible(video) && !controller.ended && video.videoWidth > 0 && video.videoHeight > 0;
+        if (!controller.visible && controller.context.web) controller.open = false;
         controller.viewport = rect;
         controller.geometry = geometry(video.videoWidth, video.videoHeight, rect.width, rect.height, controller.x, controller.y, controller.zoom, controller.mode);
         var apply = controller.visible && controller.geometry.eligible;
@@ -426,13 +454,13 @@
         ui.drag.disabled = !movable;
         ui.drag.setAttribute('aria-pressed', String(controller.editing));
         text(ui.drag, controller.editing ? '完成画面选择' : '拖动选择画面');
-        text(ui.hint, controller.editing ? '拖动画面选择裁切位置；点击完成或按 Esc 退出。'
-            : apply ? '画面上滚轮缩放，按住鼠标中键拖动平移；倍率基于适应或铺满画面。' : '读取视频尺寸后即可调整画面。');
+        text(ui.hint, controller.editing ? '拖动画面选择位置，点击完成或按 Esc 退出。'
+            : apply ? '双指缩放，放大后单指拖动。鼠标滚轮缩放，按住中键平移。' : '读取视频尺寸后即可调整画面。');
         mountTools(controller, rect);
     }
 
     function createController(context, video) {
-        var prefs = preferences(context.doc);
+        var prefs = context.web ? {mode: 'contain', x: 50, y: 50, zoom: 1} : preferences(context.doc);
         var controller = { context: context, doc: context.doc, video: video, mode: prefs.mode, x: prefs.x, y: prefs.y, zoom: prefs.zoom,
             cleanup: [], original: null, source: null, applied: false, open: false, editing: false,
             ended: !!video.ended, destroyed: false, drag: null };
@@ -538,20 +566,37 @@
         event.preventDefault(); event.stopImmediatePropagation();
     }
 
-    function zoomAtPointer(controller, zoom, clientX, clientY) {
+    function zoomAtPointer(controller, zoom, clientX, clientY, dx, dy) {
         var before = controller.geometry, rect = controller.viewport;
         var after = geometry(controller.video.videoWidth, controller.video.videoHeight, rect.width, rect.height,
             controller.x, controller.y, zoom, controller.mode);
-        function position(extent, sourceExtent, pointer, overflow, oldOverflow, oldPosition) {
+        function position(extent, sourceExtent, pointer, overflow, oldOverflow, oldPosition, delta) {
             if (!overflow) return 50;
             var oldSize = sourceExtent * before.scale;
             var oldStart = oldOverflow ? -oldOverflow * oldPosition / 100 : (extent - oldSize) / 2;
-            var newStart = pointer - (pointer - oldStart) * after.scale / before.scale;
+            var newStart = pointer + (delta || 0) - (pointer - oldStart) * after.scale / before.scale;
             return clamp(-newStart / overflow * 100);
         }
         return { zoom: zoom,
-            x: position(rect.width, controller.video.videoWidth, clientX - rect.left, after.overflowX, before.overflowX, before.x),
-            y: position(rect.height, controller.video.videoHeight, clientY - rect.top, after.overflowY, before.overflowY, before.y) };
+            x: position(rect.width, controller.video.videoWidth, clientX - rect.left, after.overflowX, before.overflowX, before.x, dx),
+            y: position(rect.height, controller.video.videoHeight, clientY - rect.top, after.overflowY, before.overflowY, before.y, dy) };
+    }
+
+    function touchCenter(points) {
+        var pair = Array.from(points.values()), a = pair[0], b = pair[1] || a;
+        return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(b.x - a.x, b.y - a.y) };
+    }
+
+    function moveTouch(item, event) {
+        var points = item.touches;
+        if (!points || !points.has(event.pointerId)) return;
+        var before = touchCenter(points);
+        points.set(event.pointerId, {x: event.clientX, y: event.clientY});
+        var after = touchCenter(points);
+        var zoom = before.distance > 1 ? zoomValue(item.zoom * after.distance / before.distance) : item.zoom;
+        if (points.size === 1 && !item.geometry.overflowX && !item.geometry.overflowY) return;
+        change(item, zoomAtPointer(item, zoom, before.x, before.y, after.x - before.x, after.y - before.y));
+        stopGestureEvent(event);
     }
 
     function beginDrag(controller, event, kind) {
@@ -573,7 +618,8 @@
         var existing = documents.get(doc);
         if (existing && !existing.destroyed) { refresh(existing); return existing.handle; }
         if (!doc.defaultView) return null;
-        var context = { doc: doc, win: doc.defaultView, cleanup: [], items: [], children: [], pending: 0, destroyed: false, middleAux: null };
+        var context = { doc: doc, win: doc.defaultView, cleanup: [], items: [], children: [], pending: 0, destroyed: false, middleAux: null,
+            web: doc.body && doc.body.getAttribute('data-multi-window') === 'web' };
         documents.set(doc, context); contextList.push(context);
         context.handle = { refresh: function () { refresh(context); }, destroy: function () { detach(doc); } };
         var changed = function () { schedule(context); };
@@ -616,6 +662,17 @@
                 return;
             }
             if (event.button != null && event.button !== 0) return;
+            if (event.pointerType === 'touch') {
+                var touch = selectionController(context, event, true);
+                if (touch && touch.video.closest('.tile')) {
+                    if (!touch.touches) touch.touches = new Map();
+                    if (touch.touches.size >= 2) return;
+                    touch.touches.set(event.pointerId, {x: event.clientX, y: event.clientY});
+                    try { touch.video.setPointerCapture(event.pointerId); } catch (_) {}
+                    if (touch.touches.size === 2) stopGestureEvent(event);
+                    return;
+                }
+            }
             var item = selectionController(context, event);
             if (!item) return;
             beginDrag(item, event, 'edit');
@@ -641,6 +698,7 @@
         }, true, context.cleanup);
         listen(doc, 'pointermove', function (event) {
             context.items.forEach(function (controller) {
+                if (event.pointerType === 'touch') moveTouch(controller, event);
                 if (!controller.drag || controller.drag.id !== event.pointerId) return;
                 if (controller.drag.kind === 'middle' && event.buttons != null && !(event.buttons & 4)) {
                     finishDrag(controller); update(controller); return;
@@ -652,11 +710,13 @@
                 stopGestureEvent(event);
             });
         }, { capture: true, passive: false }, context.cleanup);
-        ['pointerup', 'pointercancel'].forEach(function (name) {
+        ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (name) {
             listen(doc, name, function (event) {
                 context.items.forEach(function (controller) {
+                    if (controller.touches) controller.touches.delete(event.pointerId);
                     if (controller.drag && controller.drag.id === event.pointerId) {
-                        finishDrag(controller, name === 'pointerup'); update(controller); stopGestureEvent(event);
+                        finishDrag(controller, name === 'pointerup'); update(controller);
+                        if (name !== 'lostpointercapture') stopGestureEvent(event);
                     }
                 });
             }, true, context.cleanup);
@@ -671,23 +731,25 @@
                 }
             });
         }, true, context.cleanup);
-        listen(doc, 'lostpointercapture', function (event) {
-            context.items.forEach(function (controller) {
-                if (controller.drag && controller.drag.id === event.pointerId) { finishDrag(controller); update(controller); }
-            });
-        }, true, context.cleanup);
         listen(context.win, 'blur', function () {
             context.middleAux = null;
             context.items.forEach(function (controller) {
+                if (controller.touches) controller.touches.clear();
                 if (controller.drag) { finishDrag(controller); update(controller); }
             });
         }, false, context.cleanup);
         if (context.win.MutationObserver) {
-            context.observer = new context.win.MutationObserver(changed);
+            context.observer = new context.win.MutationObserver(function (records) {
+                // A changing playback clock or slider caption does not move a tile.
+                if (records && records.every(function (record) {
+                    return record.target.closest && record.target.closest('.time, .embyPortraitFitTools');
+                })) return;
+                changed();
+            });
             // Observing Document, rather than its current documentElement, also
             // survives the Tampermonkey player replacing the entire root tree.
             context.observer.observe(doc, { childList: true, subtree: true, attributes: true,
-                attributeFilter: ['src', 'class', 'hidden', 'aria-hidden', 'data-emby-portrait-viewport'] });
+                attributeFilter: ['src', 'class', 'hidden', 'aria-hidden', 'inert', 'data-emby-portrait-viewport'] });
         }
         refresh(context);
         return context.handle;
@@ -709,7 +771,7 @@
     }
 
     window.EmbyPortraitFit = {
-        version: '2.1.0', attach: attach, detach: detach, geometry: geometry,
+        version: '2.2.0', attach: attach, detach: detach, geometry: geometry,
         set: function (video, values) {
             attach(video.ownerDocument);
             var controller = controllers.get(video);
