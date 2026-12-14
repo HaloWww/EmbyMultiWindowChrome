@@ -550,8 +550,9 @@ const {chromium} = require('playwright');
                             clipCacheActivationProvider(cacheSession, segment) {
                                 this.stream = cacheSession;
                                 this.cacheStream = cacheSession;
+                                this.hls = hls;
                                 this.video.fastSeek(segment.startMs / 1000);
-                                return Promise.resolve();
+                                return this.video.play();
                             }
                         };
                         window.fetch = async (url, options = {}) => {
@@ -970,7 +971,8 @@ const {chromium} = require('playwright');
                         clipCacheResult.maxConcurrentFetches !== 1 ||
                         clipCacheResult.requests.some(url =>
                             !url.includes('api_key=test-token')) ||
-                        clipCacheResult.stopCalls !== 1 ||
+                        // Stop the old online transcode before prefetch, then stop the cache session.
+                        clipCacheResult.stopCalls !== 2 ||
                         clipCacheResult.hlsStopCalls !== 0 ||
                         clipCacheResult.hlsStartCalls !== 0 ||
                         clipCacheResult.currentTime !== 5 ||

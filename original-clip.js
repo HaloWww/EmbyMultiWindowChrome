@@ -78,9 +78,15 @@ var EmbyOriginalClip = (function () {
     // Request explicit, bounded ranges. A proxy ignoring Range must never
     // cause an entire movie to be buffered as a fallback.
     function reader(url, signal) {
-        let total, etag;
+        let total, etag, prefix;
         async function read(start, length) {
             check(length > 0 && start >= 0 && (!total || start + length <= total));
+            // A tail-indexed MP4 may already have its first media samples in
+            // the header probe. Do not request those bytes a second time.
+            if (prefix && start < prefix.length) {
+                const known = prefix.subarray(start, start + length);
+                return known.length === length ? known : join(known, await read(prefix.length, length - known.length));
+            }
             const response = await fetch(url, {
                 headers: {Range: 'bytes=' + start + '-' + (start + length - 1)},
                 signal, credentials: 'omit', cache: 'no-store', maxResponseBytes: length
@@ -122,15 +128,20 @@ var EmbyOriginalClip = (function () {
         }
 
         async function index(limit) {
-            const prefix = await read(0, Math.min(16384, limit));
+            prefix = await read(0, Math.min(16384, limit));
             let ftyp, moov;
             const media = [];
             // Skip mdat by its declared size, including 64-bit movie files
             // with the index at the end. Never scan compressed media for tags.
             for (let pos = 0, n = 0; pos < total;) {
                 check(++n <= 64);
-                const buf = pos + 16 <= prefix.length ? prefix.subarray(pos) :
-                    await read(pos, Math.min(16, total - pos));
+                // Ordinary headers are only eight bytes. Reading sixteen
+                // would also fetch the next header or the first sample twice.
+                check(total - pos >= 8);
+                let buf = pos + 8 <= prefix.length ? prefix.subarray(pos) : await read(pos, 8);
+                if (view(buf).getUint32(0) === 1 && buf.length < 16) {
+                    buf = join(buf, await read(pos + buf.length, 16 - buf.length));
+                }
                 const {type, length, skip} = header(buf, total - pos);
                 if (type === 'ftyp' || type === 'moov') {
                     check(length <= Math.min(limit, type === 'moov' ? MAX_INDEX : 4096));
@@ -242,6 +253,28 @@ var EmbyOriginalClip = (function () {
         return {lookup, trim};
     }
 
+    function videoMime(codec, stsd) {
+        // FullBox + entry count + VisualSampleEntry, then its codec configuration.
+        const config = children(stsd.body.subarray(94));
+        const hex = n => n.toString(16).padStart(2, '0');
+        if (codec === 'avc1' || codec === 'avc3') {
+            return codec + '.' + Array.from(config.avcC.body.subarray(1, 4), hex).join('');
+        }
+        if (codec === 'av01') {
+            const [, profile, flags] = config.av1C.body;
+            const level = String(profile & 31).padStart(2, '0') + (flags & 128 ? 'H' : 'M');
+            return [codec, profile >> 5, level, flags & 64 ? (flags & 32 ? '12' : '10') : '08'].join('.');
+        }
+        const hvc = config.hvcC.body;
+        const profile = ['', 'A', 'B', 'C'][hvc[1] >> 6] + (hvc[1] & 31);
+        const level = (hvc[1] & 32 ? 'H' : 'L') + hvc[12];
+        let bits = config.hvcC.data.getUint32(2), compat = 0;
+        for (let i = 0; i < 32; i++, bits >>>= 1) compat = 2 * compat + (bits & 1);
+        const constraints = Array.from(hvc.subarray(6, 12), hex);
+        while (constraints.at(-1) === '00') constraints.pop();
+        return [codec, profile, compat.toString(16), level, ...constraints].join('.');
+    }
+
     function trackInfo(trak, movieScale) {
         const {tkhd, edts, mdia} = children(trak.body);
         const {mdhd, hdlr, minf} = children(mdia.body);
@@ -316,7 +349,53 @@ var EmbyOriginalClip = (function () {
             }
             return {chunks, render};
         }
-        return {kind, keyframe, cut};
+
+        // MSE needs an empty sample table in the initialization segment, then
+        // the original decode times, composition offsets and sizes per sample.
+        function fragmented() {
+            const id = tkhd.data.getUint32(tkhd.body[0] ? 20 : 12);
+            const mime = kind === 'vide' ? videoMime(codec, stsd) : 'mp4a.40.2';
+            const empty = box('stbl', stsd.raw, box('stts', words(0, 0)), box('stsc', words(0, 0)),
+                box('stsz', words(0, 0, 0)), box('stco', words(0, 0)));
+            const info = box('minf', (kind === 'vide' ? vmhd : smhd).raw, dinf.raw, empty);
+            const init = box('trak', tkhd.raw, edts?.raw || words(), box('mdia', mdhd.raw, hdlr.raw, info));
+            const trex = box('trex', words(0, id, 1, 0, 0, 0));
+            function run(start, end) {
+                const first = kind === 'vide' ? start.first : start.first === 0 ? 0 : sampleAt(start.offset);
+                const last = !end ? count : kind === 'vide' ? end.first : sampleAt(end.offset);
+                if (last === first) return null;
+                check(last > first && last <= count && last - first <= 65536);
+                const chunks = selectChunks(tables, first, last, fixed, count);
+                const entries = new Uint8Array((last - first) * 16);
+                const data = view(entries);
+                function fill(times, offset) {
+                    const runs = view(times.trim(first, last));
+                    let at = offset;
+                    for (let i = 16; i < runs.byteLength; i += 8) {
+                        const delta = runs.getUint32(i + 4);
+                        for (let j = runs.getUint32(i); j > 0; j--, at += 16) data.setUint32(at, delta);
+                    }
+                }
+                fill(decode, 0);
+                if (composition) fill(composition, 12);
+                let sync = 0;
+                while (sync < syncCount && syncAt(sync) < first) sync++;
+                for (let i = first; i < last; i++) {
+                    const at = (i - first) * 16;
+                    const key = !stss || (sync < syncCount && syncAt(sync) === i);
+                    if (stss && key) sync++;
+                    data.setUint32(at + 4, fixed || stsz.data.getUint32(12 + i * 4));
+                    data.setUint32(at + 8, key ? 0x02000000 : 0x01010000);
+                }
+                const dts = decode.lookup(first);
+                const header = box('traf', box('tfhd', words(0x020000, id)),
+                    box('tfdt', words(0x01000000, Math.floor(dts / 4294967296), dts)),
+                    box('trun', words(0x01000f01, last - first, 0), entries));
+                return {header, chunks, dataOffset: header.length - entries.length - 4};
+            }
+            return {kind, init, trex, mime, run, keyframe};
+        }
+        return {kind, keyframe, cut, fragmented};
     }
 
     // Split the two boundary chunks at sample boundaries. Chunks on disk may
@@ -425,5 +504,137 @@ var EmbyOriginalClip = (function () {
         return {blob, offset, duration, start, end};
     }
 
-    return {create};
+    // Multiple native <video> elements can occupy all HTTP/1.1 connections
+    // to Emby. Additional windows read bounded ranges and feed unchanged samples
+    // to the browser as fragmented MP4. This never requests a server transcode.
+    async function fragments(url, signal) {
+        const file = reader(url, signal);
+        const {ftyp, moov, media} = await file.index(MAX_INDEX);
+        const movie = clock(moov.mvhd);
+        const duration = movie.duration / movie.scale;
+        const tracks = moov.trak.map(trak => trackInfo(trak, movie.scale)).filter(Boolean).map(t => t.fragmented());
+        const video = tracks.filter(t => t.kind === 'vide');
+        check(video.length === 1 && tracks.length <= 2);
+        const mime = 'video/mp4; codecs="' + tracks.map(t => t.mime).join(',') + '"';
+        const init = join(ftyp, box('moov', moov.mvhd.raw, ...tracks.map(t => t.init),
+            box('mvex', ...tracks.map(t => t.trex))));
+        let sequence = 0;
+        async function read(start) {
+            // Never split a GOP. Large gaps between sync samples are bounded
+            // by the per-fragment size check, with native playback as fallback.
+            let end = null;
+            for (let time = start.offset + 4; time < duration; time += 4) {
+                const point = video[0].keyframe(time);
+                if (point.first > start.first && point.offset > start.offset) { end = point; break; }
+                check(time - start.offset <= 60);
+            }
+            const runs = tracks.map(t => t.run(start, end)).filter(Boolean);
+            let length = 0;
+            const offset = 8 + 16 + runs.reduce((n, r) => n + r.header.length, 0) + 8;
+            for (const run of runs) {
+                view(run.header).setUint32(run.dataOffset, offset + length);
+                for (const chunk of run.chunks) {
+                    check(media.some(m => m.start <= chunk.start && chunk.end <= m.end));
+                    chunk.position = offset + length;
+                    length += chunk.end - chunk.start;
+                }
+            }
+            check(length > 0 && length <= 32 * MiB);
+            const output = new Uint8Array(offset + length);
+            output.set(box('moof', box('mfhd', words(0, ++sequence)), ...runs.map(r => r.header)));
+            output.set(words(length + 8, 0x6d646174), offset - 8);
+            const chunks = runs.flatMap(r => r.chunks).sort((a, b) => a.start - b.start);
+            for (let i = 0, requests = 0; i < chunks.length;) {
+                let last = i;
+                const base = chunks[i].start;
+                while (last + 1 < chunks.length && chunks[last + 1].start <= chunks[last].end + 16384 &&
+                    chunks[last + 1].end - base <= 2 * MiB) last++;
+                check(++requests <= 128);
+                const bytes = await file.read(base, chunks[last].end - base);
+                while (i <= last) {
+                    const chunk = chunks[i++];
+                    output.set(bytes.subarray(chunk.start - base, chunk.end - base), chunk.position);
+                }
+            }
+            return {bytes: output, end};
+        }
+        return {init, duration, mime, seek: video[0].keyframe, read};
+    }
+
+    // Keep one request in flight per pane. A seek outside the current buffer
+    // discards stale bytes and restarts at the preceding keyframe.
+    function stream(video, url, start, fallback) {
+        const source = new MediaSource();
+        const objectUrl = URL.createObjectURL(source);
+        const controller = new AbortController();
+        const {signal} = controller;
+        let index, buffer, cursor, loading = false, seek = start, initialized = false;
+        function fail() {
+            if (!signal.aborted) fallback();
+        }
+        function onSeeking() {
+            if (!buffer) return;
+            const t = video.currentTime;
+            for (let i = 0; i < buffer.buffered.length; i++) {
+                if (t >= buffer.buffered.start(i) && t < buffer.buffered.end(i)) return;
+            }
+            seek = t;
+            pump();
+        }
+        async function pump() {
+            if (!buffer || loading || buffer.updating || signal.aborted || source.readyState === 'closed') return;
+            try {
+                if (!initialized) {
+                    source.duration = index.duration;
+                    initialized = true;
+                }
+                const ranges = buffer.buffered;
+                if (seek != null) {
+                    if (ranges.length) {
+                        buffer.remove(0, Math.max(index.duration, ranges.end(ranges.length - 1)) + 1);
+                        return;
+                    }
+                    cursor = index.seek(Math.min(seek, index.duration));
+                    seek = null;
+                }
+                if (!cursor) {
+                    if (source.readyState === 'open') source.endOfStream();
+                    return;
+                }
+                if (ranges.length && video.currentTime > ranges.start(0) + 24) {
+                    buffer.remove(0, video.currentTime - 16);
+                    return;
+                }
+                if (ranges.length && ranges.end(ranges.length - 1) >= video.currentTime + 10) return;
+                loading = true;
+                const part = await index.read(cursor);
+                loading = false;
+                if (signal.aborted) return;
+                if (seek != null) return pump();
+                cursor = part.end;
+                buffer.appendBuffer(part.bytes);
+            } catch (_) { fail(); }
+        }
+        source.addEventListener('sourceopen', async () => {
+            try {
+                index = await fragments(url, signal);
+                if (signal.aborted) return;
+                buffer = source.addSourceBuffer(index.mime);
+                buffer.addEventListener('error', fail, {signal});
+                buffer.addEventListener('updateend', pump, {signal});
+                video.addEventListener('seeking', onSeeking, {signal});
+                video.addEventListener('timeupdate', pump, {signal});
+                buffer.appendBuffer(index.init);
+            } catch (_) { fail(); }
+        }, {once: true, signal});
+        return {
+            url: objectUrl, fail,
+            destroy() {
+                controller.abort();
+                URL.revokeObjectURL(objectUrl);
+            }
+        };
+    }
+
+    return {create, fragments, stream};
 })();

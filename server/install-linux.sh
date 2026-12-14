@@ -3,8 +3,8 @@ set -euo pipefail
 
 cd -- "$(dirname -- "$0")"
 plugin=Emby.Plugins.MultiWindow.dll
-# The Web entry scripts are unchanged since 1.1.0. Preserve existing HTML.
-version=1.1.0
+# Cache version of the Emby Web entry scripts.
+version=1.4.2
 data=${EMBY_DATA_DIR:-/var/lib/emby}
 index="${EMBY_WEB_DIR:-/opt/emby-server/system/dashboard-ui}/index.html"
 base=${EMBY_LOCAL_URL:-http://127.0.0.1:8096}

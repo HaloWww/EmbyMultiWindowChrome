@@ -70,7 +70,7 @@
         <section>
             <h2>循环片段缓存</h2>
             <p class="explain cache-help" id="cacheNote">
-                选择循环片段后，可直连的 MP4 会优先在本机缓存原片片段，保留原画质，无需服务器转码。原片缓存不可用时，播放器会尝试缓存 HLS 分片或继续在线循环。
+                选中循环片段后优先读取原片，缓存完成后从内存循环。无法读取原片时尝试缓存 HLS 分片。两种方式均不可用时，播放一遍后暂停。
             </p>
             <div class="cache-setting">
                 <label for="mediaCacheMode">片段缓存方式</label>

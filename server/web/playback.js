@@ -162,7 +162,7 @@
         item.RunTimeTicks = source.RunTimeTicks || item.RunTimeTicks;
         item.Chapters = source.Chapters?.length ? source.Chapters : item.Chapters;
         return {
-            requestId, item, mediaSource: source, stream, directStream, cacheStream,
+            requestId, item, mediaSource: source, stream, directStream, cacheStream, extraWindow: client.extraWindow,
             fallbackStream: directStream ? cacheStream : null,
             startPositionTicks: Math.max(0, Number(item.UserData?.PlaybackPositionTicks) || 0),
             endpoints: endpoints(client, id, deviceId, source, stream)

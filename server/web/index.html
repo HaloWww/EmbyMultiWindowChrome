@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="player.css">
   <link rel="stylesheet" href="app.css">
   <script defer src="hls.js"></script>
+  <script defer src="bridge.js"></script>
   <script defer src="playback.js"></script>
   <script defer src="app.js"></script>
   <script defer src="portraitfit.js"></script>
@@ -29,6 +30,7 @@
     <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
     <symbol id="closeIcon" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="playIcon" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 5a2 2 0 0 1 3-1.7l12 7a2 2 0 0 1 0 3.4L9 20.7A2 2 0 0 1 6 19Z"/></symbol>
+    <symbol id="windowIcon" viewBox="0 0 24 24"><path d="M11 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M10 14 21 3m-7 0h7v7"/></symbol>
   </svg>
   <main id="stage">
     <div id="grid"></div>
@@ -41,7 +43,8 @@
           <option value="column">单列竖排</option>
         </select>
       </label>
-      <button id="newWindow" type="button" title="选择影片" aria-label="选择影片">＋</button>
+      <button id="newWindow" type="button" title="选择影片，按住 Shift 新建窗口" aria-label="选择影片">＋</button>
+      <button id="nextWindow" type="button" title="新建窗口" aria-label="新建窗口" hidden><svg><use href="#windowIcon"/></svg></button>
       <button id="fullscreen" type="button" title="全屏" aria-label="全屏" aria-pressed="false">⛶</button>
     </div>
     <button id="empty" type="button" tabindex="-1"><svg><use href="#mark"/></svg>选择影片</button>
@@ -69,6 +72,7 @@
         <label class="searchBox"><svg><use href="#searchIcon"/></svg>
           <input id="search" type="search" placeholder="搜索影片" aria-label="搜索影片" autocomplete="off" enterkeyhint="search">
         </label>
+        <button class="icon" type="button" id="openWindow" title="新建窗口" aria-label="新建窗口"><svg><use href="#windowIcon"/></svg><span>新建窗口</span></button>
         <button class="icon" type="button" id="preferences" aria-label="播放设置"><svg><use href="#tune"/></svg></button>
         <button class="icon" type="button" id="cancel" aria-label="返回播放" hidden><svg><use href="#closeIcon"/></svg></button>
       </header>
@@ -104,10 +108,10 @@
           <option value="180">180 px</option><option value="240">240 px</option><option value="320">320 px</option><option value="480">480 px</option>
         </select></label>
         <label>每路片段缓存<select id="cache" aria-describedby="cacheNote">
-          <option value="0">关闭</option><option value="64">64 MB</option><option value="128">128 MB</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option><option value="4096">4 GB</option>
+          <option value="0">关闭（在线循环）</option><option value="64">64 MB</option><option value="128">128 MB</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="4096">4 GB</option>
         </select></label>
-        <p id="cacheNote">支持直连的 MP4 会优先在本机缓存原片片段，保留原画质。手机可从 64 MB 试起。</p>
-        <a target="_blank" rel="noopener noreferrer" href="index.html">打开另一组画面 ↗</a>
+        <p id="cacheNote">选中片段后自动缓存，显示「✓ 原片内存」或「✓ 内存」后，循环不再请求视频数据。缓存失败时播放一遍后暂停。关闭画面即释放缓存。</p>
+        <button id="optionsWindow" type="button">打开另一组画面 ↗</button>
         <div class="account"><span id="accountName"></span><button type="button" id="logout">退出登录</button></div>
       </section>
     </div>

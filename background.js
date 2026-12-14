@@ -10,7 +10,8 @@ var DEFAULT_ALLOWED_SITES = [
     'https://127.0.0.1',
     'http://192.168.8.10:8096'
 ];
-var creatingPlayerWindow = null;
+var routing = Promise.resolve();
+var PANES_PREFIX = 'embyMultiWindow.panes.';
 var pendingJoins = new Map();
 
 function pendingKey(requestId) {
@@ -83,18 +84,19 @@ async function createPlayerWindow() {
     return playerWindow;
 }
 
-async function ensurePlayerWindow() {
-    var existing = await getExistingPlayerWindow();
-    if (existing) {
-        await chrome.windows.update(existing.id, {focused: true});
-        return existing;
+function needsWindow(state, id, payload) {
+    var panes = state[PANES_PREFIX + id] || [];
+    var requests = new Set(panes.map(function (pane) { return pane.requestId; }));
+    for (var key of Object.keys(state)) {
+        if (key.startsWith(PENDING_PREFIX) && state[key]?.targetWindowId === id) {
+            requests.add(key.slice(PENDING_PREFIX.length));
+        }
     }
-    if (!creatingPlayerWindow) {
-        creatingPlayerWindow = createPlayerWindow().finally(function () {
-            creatingPlayerWindow = null;
-        });
-    }
-    return creatingPlayerWindow;
+    if (requests.size < 4) return false;
+    var origin = payload.endpoints?.reportStart && new URL(payload.endpoints.reportStart).origin;
+    return !panes.some(function (pane) {
+        return pane.origin === origin && pane.itemId === String(payload.item?.Id);
+    });
 }
 
 function finishJoin(requestId, result) {
@@ -105,10 +107,24 @@ function finishJoin(requestId, result) {
     wait.resolve(result);
 }
 
-async function queueVideo(payload) {
-    var targetWindow = payload.openInNewWindow ?
-        await createPlayerWindow() :
-        await ensurePlayerWindow();
+function queueVideo(payload) {
+    // Serialize allocation only. A slow playback acknowledgment must not
+    // prevent the next click from reserving its own place.
+    var assignment = routing.then(function () { return allocateVideo(payload); });
+    routing = assignment.then(function () {}, function () {});
+    return assignment.then(function (result) { return result.joined || {ok: true}; });
+}
+
+async function allocateVideo(payload) {
+    var targetWindow = !payload.openInNewWindow && await getExistingPlayerWindow();
+    var state = await chrome.storage.session.get(null);
+    if (!targetWindow || needsWindow(state, targetWindow.id, payload)) {
+        targetWindow = await createPlayerWindow();
+    } else {
+        await chrome.windows.update(targetWindow.id, {focused: true});
+    }
+    var first = state[PLAYER_WINDOWS_KEY]?.[0];
+    payload.extraWindow = first != null && first !== targetWindow.id;
     var requestId = payload.requestId;
     var joined = payload.confirmJoin && new Promise(function (resolve) {
         var timer = setTimeout(function () {
@@ -133,7 +149,7 @@ async function queueVideo(payload) {
         requestId: requestId,
         targetWindowId: targetWindow.id
     }).catch(function () {});
-    return joined || {ok: true};
+    return {joined: joined};
 }
 
 function siteMatches(pageUrl, configuredSite) {
@@ -262,6 +278,7 @@ chrome.windows.onRemoved.addListener(async function (windowId) {
     var nextActive = state.activeId === windowId ?
         (remaining[remaining.length - 1] || null) : state.activeId;
     await saveWindowState(remaining, nextActive);
+    await chrome.storage.session.remove(PANES_PREFIX + windowId);
 
     var pending = await chrome.storage.session.get(null);
     var pendingKeys = Object.keys(pending).filter(function (key) {

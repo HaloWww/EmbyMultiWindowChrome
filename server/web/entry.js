@@ -29,7 +29,7 @@
         if (playing) button.id = 'emby-mw-server-launcher';
         else button.className = 'emby-mw-server-detail-button raised detailButton';
         button.textContent = label;
-        button.title = label + '，按住 Shift 点击可新建窗口';
+        button.title = label + '，满四路自动新建窗口，按住 Shift 可随时新建';
         button.addEventListener('click', event => {
             event.preventDefault();
             event.stopPropagation();

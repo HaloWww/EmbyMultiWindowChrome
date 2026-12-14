@@ -278,11 +278,9 @@
         var hlsSupported = typeof Hls !== 'undefined' && Hls ? Hls.isSupported() :
             mse && mse.isTypeSupported && mse.isTypeSupported('video/mp4; codecs="avc1.42E01E"');
         if (!originalSupported && !hlsSupported) {
-            mediaCacheMode.value = 'off';
-            mediaCacheMode.disabled = true;
-            document.getElementById('cacheNote').textContent = '当前浏览器无法缓存原片或 HLS 分片，仍可在线循环。';
+            document.getElementById('cacheNote').textContent = '当前浏览器无法缓存片段。若需要在线循环，请手动关闭缓存。';
         } else if (!hlsSupported) {
-            document.getElementById('cacheNote').textContent = '当前浏览器可在本机缓存兼容的 MP4 原片片段，其他视频会在线循环。';
+            document.getElementById('cacheNote').textContent = '当前浏览器只支持缓存兼容的 MP4 原片片段。未缓存成功时只播放一遍。';
         } else if (!originalSupported) {
             document.getElementById('cacheNote').textContent = '当前浏览器仅支持 HLS 片段缓存，需要 Emby 转码权限。';
         }

@@ -208,5 +208,19 @@ function send(message, sender) {
     await listeners.removed(102);
     await closed;
     assert.ok(!sessionData['embyMultiWindow.pending.closed']);
+    const route = id => send({type: 'EMBY_MULTIWINDOW_ADD', payload: {
+        requestId: 'burst-' + id, item: {Id: id}, endpoints: {reportStart: 'http://localhost:8096/emby/Sessions/Playing'}
+    }});
+    // Count the queued request once even when it already has a mounted pane.
+    sessionData['embyMultiWindow.panes.101'] = ['second', 'x', 'y', 'z'].map((requestId, i) =>
+        ({requestId, itemId: String(i + 1), origin: 'http://localhost:8096'}));
+    await route('2');
+    assert.equal(sessionData['embyMultiWindow.pending.burst-2'].targetWindowId, 101);
+    await Promise.all(['5','6','7','8','9'].map(route));
+    assert.deepEqual(['5','6','7','8','9'].map(id => sessionData['embyMultiWindow.pending.burst-' + id].targetWindowId),
+        [103,103,103,103,104]);
+    assert.equal(sessionData['embyMultiWindow.pending.burst-5'].payload.extraWindow, true);
+    await listeners.removed(101);
+    assert.ok(!sessionData['embyMultiWindow.panes.101']);
     console.log('Multi-window background smoke test: OK');
 })();

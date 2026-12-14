@@ -190,10 +190,13 @@ if (require.main === module) (async () => {
                     slot.segmentSelect.value = 'late';
                     slot.segmentSelect.dispatchEvent(new Event('change'));
                     if (testPause) {
-                        // Pause before the asynchronous prefetch can finish.
-                        if (!slot.clipCacheLoading || slot.video.paused) throw new Error('Expected playing prefetch');
+                        // The online download must stop before the cache fill.
+                        if (!slot.clipCacheLoading || !slot.video.paused || slot.video.hasAttribute('src') ||
+                            slot.preparingClipAt !== slot.activeSegment.startMs) {
+                            throw new Error('Online playback remained attached during prefetch');
+                        }
                         slot.tile.querySelector('.play').click();
-                        if (!slot.video.paused) throw new Error('Pause was ignored during prefetch');
+                        if (!slot.userPaused) throw new Error('Pause was ignored during prefetch');
                     }
                 }
             }, {base, kind, count});

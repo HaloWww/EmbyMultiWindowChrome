@@ -6,7 +6,7 @@
     }
     window.__embyMultiWindowLoaded = true;
 
-    var VERSION = '0.8.1';
+    var VERSION = '0.8.2';
     var READY_RETRY_MS = 700;
     var MODULE_ROOT = './modules/';
     var SEGMENT_STORAGE_KEY = 'embySegmentLoop.v1';
@@ -505,7 +505,7 @@
         var preparedWindow = null;
         try {
             preparedWindow = window.__embyMultiWindowPrepareWindow ?
-                window.__embyMultiWindowPrepareWindow(!!openInNewWindow) : null;
+                window.__embyMultiWindowPrepareWindow(!!openInNewWindow, contextOrReader?.item?.Id) : null;
         } catch (error) {
             showToast(error.message || '无法打开多画面窗口。', 4800);
             return;
@@ -587,7 +587,7 @@
             button = document.createElement('button');
             button.type = 'button';
             button.className = 'emby-multiwindow-detail-button raised detailButton';
-            button.title = '直接加入多画面窗口；按住 Shift 点击可新建窗口';
+            button.title = '满四路自动新建窗口，按住 Shift 可随时新建';
             button.innerHTML = '<span class="emby-multiwindow-icon">▦</span>' +
                 '<span>加入更多画面</span>';
             button.addEventListener('click', function (event) {
@@ -693,7 +693,7 @@
         launcher.id = 'emby-multiwindow-launcher';
         launcher.type = 'button';
         launcher.hidden = true;
-        launcher.title = '加入多画面窗口；按住 Shift 点击可新建窗口';
+        launcher.title = '满四路自动新建窗口，按住 Shift 可随时新建';
         launcher.innerHTML = '<span class="emby-multiwindow-icon">▦</span>' +
             '<span>加入多画面</span>';
         launcher.addEventListener('click', function (event) {

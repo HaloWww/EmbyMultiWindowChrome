@@ -4,9 +4,10 @@
     const root = new URL('../', location.href);
     const prefix = 'multiwindow:' + root.pathname + ':';
     const listeners = new Set();
+    const defaultCacheMb = matchMedia('(pointer: coarse)').matches ? 128 : 512;
     const defaults = {
-        controlsIdleSeconds: 2.5, previewWidth: 240, mediaCacheMode: 'off', defaultMuted: true,
-        mediaCacheLimitMb: 128
+        controlsIdleSeconds: 2.5, previewWidth: 240, mediaCacheMode: 'memory', defaultMuted: true,
+        mediaCacheLimitMb: defaultCacheMb
     };
     function read(key, persistent = true) {
         try {
@@ -22,8 +23,15 @@
         } catch (_) { return false; }
     }
     const savedSettings = read('settings');
-    if (savedSettings && Object.hasOwn(savedSettings, 'clipCacheQuality')) {
+    // Older versions persisted "off" and 128 MB even when the user only
+    // changed an unrelated option. New opt-outs are recorded explicitly.
+    if (savedSettings && (Object.hasOwn(savedSettings, 'clipCacheQuality') ||
+        (savedSettings.mediaCacheMode === 'off' && !savedSettings.cacheChoice))) {
         delete savedSettings.clipCacheQuality;
+        if (savedSettings.mediaCacheMode === 'off' && !savedSettings.cacheChoice) {
+            delete savedSettings.mediaCacheMode;
+            if (savedSettings.mediaCacheLimitMb === 128) delete savedSettings.mediaCacheLimitMb;
+        }
         write('settings', savedSettings);
     }
     const preferences = {...defaults, ...savedSettings};
@@ -52,7 +60,9 @@
         n => n.toString(16).padStart(8, '0')).join('');
     write('device', deviceId);
     let serverId, player, client, authKey;
-    const fromEmby = location.hash === '#from-emby' && /^mw-[a-f0-9]{32}$/.test(window.name);
+    const namedPlayer = /^mw-[a-f0-9]{32}$/.test(window.name);
+    const fromEmby = namedPlayer && location.hash === '#from-emby';
+    const fromPlayer = namedPlayer && location.hash === '#from-player';
     let linked = false, targetKey, pending = Promise.resolve();
     let library = '', catalogRequest, searchTimer, startIndex, adding, hasHighlights = true;
     const selected = new Map();
@@ -73,7 +83,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.1',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.2',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -187,26 +197,28 @@
 
     // Called only through a same-origin WindowProxy. Never persist the borrowed
     // credentials or place them in window.name, the player URL or a broadcast.
-    async function receive({serverId: source, userId, token, itemId, positionTicks}) {
-        if (!fromEmby || !serverId || source !== serverId || !userId || !token ||
+    async function receive({serverId: source, userId, token, itemId, positionTicks, extraWindow}) {
+        if ((!fromEmby && !fromPlayer) || !serverId || source !== serverId || !userId || !token ||
             (client && (!linked || userId !== client.userId))) {
             throw new Error('播放器账号不同，请按住 Shift 新建窗口。');
         }
         if (client && token !== client.token) throw new Error('登录会话已改变，请重新打开多画面窗口。');
         if (!client) {
             const current = makeClient({token, userId});
+            current.extraWindow = !!extraWindow;
             const user = await current.request('Users/' + encodeURIComponent(userId));
             if (String(user.Id) !== String(userId) || client) throw new Error('Emby 账号无法验证。');
             client = current;
             linked = true;
-            targetKey = 'multiwindow:target:' + location.pathname + ':' + serverId + ':' + userId;
+            // A standalone player's login may differ from the Emby Web tab's session.
+            if (fromEmby) targetKey = 'multiwindow:target:' + location.pathname + ':' + serverId + ':' + userId;
             rememberTarget();
             openCatalog(user, !itemId);
         }
         if (!itemId) return;
         if (adding) throw new Error('正在准备其他影片，请稍后重试。');
         const items = player.items();
-        if (items.some(slot => String(slot.item.Id) === itemId)) throw new Error('这部影片已在多画面中。');
+        if (items.some(slot => String(slot.item.Id) === String(itemId))) throw new Error('这部影片已在多画面中。');
         if (items.length >= 4) throw new Error('已满四路，请关闭一路或新建窗口。');
         const controller = adding = new AbortController();
         try {
@@ -260,7 +272,10 @@
             serverId = server.Id;
             authKey = 'session:' + serverId;
             $('serverName').textContent = server.ServerName || 'Emby Server';
-            if (fromEmby) {
+            if (fromEmby || fromPlayer) {
+                // New tabs inherit a copy of the opener's sessionStorage. A
+                // linked child only needs the in-memory handoff from its parent.
+                if (fromPlayer) write(authKey, null, false);
                 enableEntry();
                 return;
             }
@@ -345,7 +360,7 @@
         card.onclick = () => {
             if (adding) return;
             if (selected.has(item.Id)) selected.delete(item.Id);
-            else if (selected.size === 4) return player.toast('已选满四路，请先取消一部影片。');
+            else if (selected.size === 4) return openOtherWindow(item.Id);
             else selected.set(item.Id, item);
             updateSelection();
         };
@@ -357,8 +372,10 @@
         const ids = Array.from(selected.keys());
         for (const [id, card] of visible) {
             const index = ids.indexOf(id);
+            const overflow = index < 0 && ids.length === 4;
             card.setAttribute('aria-pressed', String(index >= 0));
-            card.querySelector('.badge').textContent = index < 0 ? '＋' : index + 1;
+            card.classList.toggle('overflow', overflow);
+            card.querySelector('.badge').textContent = overflow ? '↗ 分窗播放' : index < 0 ? '＋' : index + 1;
         }
         $('selection').replaceChildren();
         for (let i = 0; i < 4; i++) {
@@ -382,6 +399,7 @@
             (player.items().length ? '返回播放' : '开始播放');
         $('cancel').hidden = !player.items().length;
         $('preferences').disabled = Boolean(adding);
+        $('openWindow').disabled = Boolean(adding);
     }
 
     async function markClips(items, signal) {
@@ -460,6 +478,25 @@
         $('search').blur();
         $('stage').dispatchEvent(new Event('pointermove'));
     }
+    async function openOtherWindow(itemId = null) {
+        if (!client || adding) return;
+        const current = client;
+        try {
+            await window.EmbyMultiWindowBridge.sendFromPicker({
+                userId: current.userId, serverId, itemId, standalone: !linked || fromPlayer,
+                getToken: () => current === client && current.token
+            });
+            if (current !== client) return;
+            // Leave unsaved edits intact, including a first selection that has
+            // not started playback. An unchanged group can keep playing in view.
+            const items = player.items();
+            if (!$('picker').hidden && $('options').hidden && items.length && items.length === selected.size &&
+                items.every(slot => selected.has(slot.item.Id))) closePicker();
+            player.toast(itemId == null ? '已新建播放窗口。' : '已在另一窗口播放。');
+        } catch (error) {
+            if (current === client) player.toast(error.message || '无法新建窗口，请重试。', 4800);
+        }
+    }
     async function watch() {
         if (adding || !client || !selected.size) return;
         const controller = adding = new AbortController();
@@ -516,8 +553,11 @@
         if (event.key === 'Enter') { $('search').blur(); loadPage(); }
     };
     $('watch').onclick = watch;
-    $('newWindow').onclick = $('empty').onclick = () => {
-        if (client && !adding) openPicker();
+    $('nextWindow').onclick = $('openWindow').onclick = $('optionsWindow').onclick = () => openOtherWindow();
+    $('newWindow').onclick = $('empty').onclick = event => {
+        if (!client || adding) return;
+        if (event.shiftKey) openOtherWindow();
+        else openPicker();
     };
     $('cancel').onclick = $('done').onclick = back;
     $('preferences').onclick = () => {
@@ -534,12 +574,17 @@
     $('defaultMuted').onchange = () => changeSettings({defaultMuted: $('defaultMuted').checked});
     window.addEventListener('storage', event => {
         if (event.key !== prefix + 'settings') return;
-        // Share the audio default for future panes. Layout stays local to each window.
-        const defaultMuted = read('settings')?.defaultMuted !== false;
-        if (defaultMuted !== preferences.defaultMuted) {
-            $('defaultMuted').checked = defaultMuted;
-            applySettings({defaultMuted});
+        // Loop caching and sound defaults apply across groups. Each window
+        // keeps its own layout and each running video keeps its mute state.
+        const saved = {...defaults, ...read('settings')};
+        const changes = {};
+        for (const key of ['defaultMuted', 'mediaCacheMode', 'mediaCacheLimitMb']) {
+            if (saved[key] !== preferences[key]) changes[key] = saved[key];
         }
+        if (!Object.keys(changes).length) return;
+        applySettings(changes);
+        $('defaultMuted').checked = preferences.defaultMuted !== false;
+        if (!$('cache').disabled) $('cache').value = preferences.mediaCacheMode === 'memory' ? preferences.mediaCacheLimitMb : 0;
     });
     for (const key of ['controlsIdleSeconds', 'previewWidth']) {
         $(key).value = preferences[key];
@@ -548,9 +593,11 @@
     $('cache').value = preferences.mediaCacheMode === 'memory' ? preferences.mediaCacheLimitMb : 0;
     $('cache').onchange = () => {
         const limit = Number($('cache').value);
-        changeSettings(limit ? {mediaCacheMode: 'memory', mediaCacheLimitMb: limit} : {mediaCacheMode: 'off'});
+        changeSettings(limit ? {mediaCacheMode: 'memory', mediaCacheLimitMb: limit, cacheChoice: true} :
+            {mediaCacheMode: 'off', cacheChoice: true});
     };
     window.addEventListener('multiwindowchange', () => {
+        if (player) $('nextWindow').hidden = player.items().length < 4;
         if (client && !adding && !player.items().length && $('picker').hidden) openPicker();
     });
     window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
@@ -564,11 +611,9 @@
             return;
         }
         if (!player.canCache()) {
-            $('cache').value = 0;
-            $('cache').disabled = true;
-            $('cacheNote').textContent = '当前浏览器无法缓存原片或 HLS 分片，仍可在线循环。';
+            $('cacheNote').textContent = '当前浏览器无法缓存片段。若需要在线循环，请手动关闭缓存。';
         } else if (!window.Hls?.isSupported?.()) {
-            $('cacheNote').textContent = '当前浏览器可在本机缓存兼容的 MP4 原片片段，其他视频会在线循环。';
+            $('cacheNote').textContent = '当前浏览器只支持缓存兼容的 MP4 原片片段。未缓存成功时只播放一遍。';
         }
         connect();
     });

@@ -12,7 +12,7 @@ const header = `// ==UserScript==
 // @version      ${version}
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  从 Emby 详情页或播放页加入四画面，支持自动布局、独立缩放与静音、进度接续和 MP4 原片缓存循环
+// @description  每窗最多四路，满四路自动新建窗口，支持自动布局、独立缩放与静音、进度接续和 MP4 原片缓存循环
 // @match        http://*/*
 // @match        https://*/*
 // @run-at       document-start

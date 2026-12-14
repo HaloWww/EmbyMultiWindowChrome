@@ -86,9 +86,17 @@ function serve(file, mode = 'normal') {
     });
     return {
         requests,
+        fragments: () => api.fragments(url, new AbortController().signal),
         create: (options = {}) => api.create({url, start, end, limit: 128 * 1024 * 1024,
             signal: new AbortController().signal, ...options})
     };
+}
+
+function assertReadOnce(requests) {
+    const sorted = requests.slice().sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < sorted.length; i++) {
+        assert.ok(sorted[i][0] > sorted[i - 1][1], 'Overlapping byte ranges ' + JSON.stringify(sorted));
+    }
 }
 
 async function test(directory) {
@@ -107,6 +115,10 @@ async function test(directory) {
         const mock = serve(file);
         const {blob, offset, duration} = await mock.create();
         assert.ok(mock.requests.length > 0);
+        assertReadOnce(mock.requests);
+        const intro = serve(file);
+        await intro.create({start: 0, end: 2});
+        assertReadOnce(intro.requests);
         assert.ok(blob instanceof Blob && blob.size > 0 && blob.size < file.length);
         assert.ok(Number.isFinite(offset) && offset >= 0 && offset <= start);
         assert.ok(Number.isFinite(duration) && offset + duration >= end - tolerance);
@@ -116,6 +128,26 @@ async function test(directory) {
         const video = checkPackets(before.h264, after.h264, 'h264', offset);
         const audio = checkPackets(before.aac, after.aac, 'aac', offset);
         console.log(path.basename(input), {offset, duration, ranges: mock.requests.length, video, audio});
+
+        const network = serve(file), source = await network.fragments();
+        const parts = [source.init];
+        assert.match(source.mime, /avc1.*mp4a/);
+        for (let cursor = source.seek(0); cursor;) {
+            const part = await source.read(cursor);
+            assert.ok(!part.end || part.end.first > cursor.first);
+            parts.push(part.bytes);
+            cursor = part.end;
+        }
+        assert.ok(parts.length > 3);
+        assert.ok(network.requests.every(([from, to]) => to - from < 2 * 1024 * 1024));
+        const fragmented = path.join(directory, 'fragmented-' + path.basename(input));
+        fs.writeFileSync(fragmented, Buffer.concat(parts));
+        const played = probe(fragmented);
+        for (const codec of ['h264', 'aac']) {
+            assert.equal(played[codec].length, before[codec].length);
+            checkPackets(before[codec], played[codec], codec, 0);
+        }
+        console.log('Window stream', path.basename(input), parts.length - 1, 'fragments, all packets and timestamps match');
     }
 
     const file = fs.readFileSync(tail);
@@ -123,6 +155,7 @@ async function test(directory) {
     for (const mode of ['ignored', 'shifted', 'truncated']) {
         const mock = serve(file, mode);
         await assert.rejects(mock.create(), 'Accepted a ' + mode + ' byte range');
+        await assert.rejects(mock.fragments(), 'Accepted a ' + mode + ' stream range');
         assert.ok(mock.requests.length > 0, 'Invalid-range test did not reach fetch');
     }
     console.log('Original packet hashes, PTS, limits and HTTP Range checks passed');

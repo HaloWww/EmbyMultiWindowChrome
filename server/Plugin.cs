@@ -7,7 +7,7 @@ public sealed class Plugin : BasePlugin, IHasWebPages
 {
     public override Guid Id { get; } = new("76066e7c-6b6d-408e-8ce8-9afd7b6a2d02");
     public override string Name => "Emby Multi Window";
-    public override string Description => "在浏览器中同时播放最多四路 Emby 视频。";
+    public override string Description => "每个窗口同时播放最多四路 Emby 视频，满四路后自动新建窗口。";
 
     public IEnumerable<PluginPageInfo> GetPages()
     {

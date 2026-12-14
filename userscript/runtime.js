@@ -15,6 +15,8 @@ const joinTimeoutMs = 25000;
 const requestKey = id => namespace + 'request.embyMultiWindow.pending.' + id;
 let workerUrl = null;
 let entryActivated = false;
+let panes = [];
+const extraWindow = mode === 'player' && !!getStored('window.' + playerId, null)?.extraWindow;
 
 function getStored(key, fallback) { return GM_getValue(namespace + key, fallback); }
 function setStored(key, value) { GM_setValue(namespace + key, value); }
@@ -53,9 +55,26 @@ function playerAvailable(id) {
     return !!entry && ((popup && !entry.opening) || Date.now() - entry.seen < 15000);
 }
 
-function prepareWindow(newWindow, kind = 'player') {
+function needsWindow(id, itemId) {
+    const occupied = getStored('window.' + id, null)?.panes || [];
+    if (itemId != null && occupied.some(pane =>
+        pane.origin === location.origin && pane.itemId === String(itemId))) return false;
+    const requests = new Set(occupied.map(pane => pane.requestId));
+    for (const key of GM_listValues()) {
+        if (!key.startsWith(namespace + 'request.')) continue;
+        const request = GM_getValue(key);
+        if (request?.targetWindowId !== id) continue;
+        if (Date.now() - request.created <= (request.payload?.confirmJoin ? joinTimeoutMs : 120000)) {
+            requests.add(request.payload.requestId);
+        }
+    }
+    return requests.size >= 4;
+}
+
+function prepareWindow(newWindow, kind = 'player', itemId) {
     const active = getStored('activePlayer', null);
-    if (kind === 'player' && !newWindow && playerAvailable(active)) {
+    const hasPlayer = kind === 'player' && playerAvailable(active);
+    if (hasPlayer && !newWindow && !needsWindow(active, itemId)) {
         const popup = localWindows.get(active);
         if (popup) { popup.focus(); }
         else { setStored('focusSignal', {id: active, nonce: newId()}); }
@@ -70,7 +89,7 @@ function prepareWindow(newWindow, kind = 'player') {
     if (kind === 'player') {
         // Reserve the id before the first heartbeat, including for other tabs.
         localWindows.set(id, popup);
-        setStored('window.' + id, {seen: Date.now(), origin: location.origin, opening: true});
+        setStored('window.' + id, {seen: Date.now(), origin: location.origin, opening: true, extraWindow: hasPlayer});
         setStored('activePlayer', id);
     }
     popup.focus();
@@ -214,6 +233,12 @@ function storageArea(kind) {
             return defaults === null ? values : Object.assign({}, defaults, values);
         },
         async set(values) {
+            const key = 'embyMultiWindow.panes.' + playerId;
+            if (kind === 'session' && mode === 'player' && Array.isArray(values[key])) {
+                panes = values[key];
+                announcePlayer();
+                return;
+            }
             if (kind !== 'sync') { throw new Error('会话队列只由窗口通信层写入'); }
             setStored('settings', Object.assign({}, readSettings(), values));
         },
@@ -313,10 +338,11 @@ GM_addValueChangeListener(namespace + 'joinResult', (_, oldValue, result) => {
 });
 
 function queuePayload(payload) {
-    const id = payload.targetPlayerId || prepareWindow(!!payload.openInNewWindow);
+    const id = payload.targetPlayerId || prepareWindow(!!payload.openInNewWindow, 'player', payload.item?.Id);
     // PlaybackInfo may finish after the reserved window was closed. Returning
     // success here would incorrectly pause the original Emby video.
     if (!playerAvailable(id)) { throw new Error('多画面窗口已关闭或连接超时，请重新添加。'); }
+    payload.extraWindow = !!getStored('window.' + id, null)?.extraWindow;
     const requestId = payload.requestId;
     if (payload.confirmJoin === true) {
         if (pendingJoins.has(requestId)) return;
@@ -340,7 +366,7 @@ function announcePlayer() {
             if (!entry || Date.now() - entry.seen > 60000) { GM_deleteValue(key); }
         }
     }
-    setStored('window.' + playerId, {seen: Date.now(), origin: location.origin});
+    setStored('window.' + playerId, {seen: Date.now(), origin: location.origin, panes, extraWindow});
 }
 GM_addValueChangeListener(namespace + 'focusSignal', (_, oldValue, signal) => {
     if (mode === 'player' && signal && signal.id === playerId) { window.focus(); }
@@ -414,7 +440,7 @@ function activateEntry() {
     if (/\/MultiWindow\/index\.html$/i.test(location.pathname) ||
         typeof window.__embyMultiWindowPrepareWindow === 'function') { return; }
     entryActivated = true;
-    window.__embyMultiWindowPrepareWindow = newWindow => prepareWindow(newWindow);
+    window.__embyMultiWindowPrepareWindow = (newWindow, itemId) => prepareWindow(newWindow, 'player', itemId);
     // The server entry checks the hook at startup and listens for late activation.
     window.dispatchEvent(new window.Event('emby-multiwindow-userscript-ready'));
     window.addEventListener('message', event => {

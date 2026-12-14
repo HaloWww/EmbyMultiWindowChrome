@@ -2,10 +2,10 @@
 // @name         Emby Multi Window
 // @name:zh-CN   Emby 多画面播放器
 // @namespace    https://github.com/HaloWww/EmbyMultiWindowChrome
-// @version      0.8.1
+// @version      0.8.2
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  从 Emby 详情页或播放页加入四画面，支持自动布局、独立缩放与静音、进度接续和 MP4 原片缓存循环
+// @description  每窗最多四路，满四路自动新建窗口，支持自动布局、独立缩放与静音、进度接续和 MP4 原片缓存循环
 // @match        http://*/web/*
 // @match        https://*/web/*
 // @match        http://*/*/web/*
@@ -31,7 +31,7 @@
 
 (function () {
 'use strict';
-const VERSION = "0.8.1";
+const VERSION = "0.8.2";
 /* Bundled HLS.js license:
 Copyright (c) 2017 Dailymotion (http://www.dailymotion.com)
 
@@ -70,7 +70,7 @@ const fetch = gmFetch;
 const WORKER_SOURCE = GM_getResourceText('embyHlsWorker');
 const PLAYER_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n    <title>&#8203;</title>\n    <link rel=\"stylesheet\" href=\"player.css\">\n</head>\n<body>\n    <main id=\"stage\" aria-live=\"polite\">\n        <div id=\"grid\"></div>\n        <div id=\"windowTools\">\n            <label class=\"layout-control\" id=\"layoutControl\" hidden>\n                <span>布局</span>\n                <select id=\"layoutMode\" aria-label=\"画面布局\" title=\"画面布局\">\n                    <option value=\"auto\">自动</option>\n                    <option value=\"grid\">网格</option>\n                    <option value=\"column\">单列竖排</option>\n                </select>\n            </label>\n            <button id=\"newWindow\" type=\"button\" title=\"新建一个独立的多画面窗口\" aria-label=\"新建窗口\">\n                <span aria-hidden=\"true\">＋</span>\n            </button>\n            <button id=\"fullscreen\" type=\"button\" title=\"全屏（F / 双击画面）\" aria-label=\"全屏\" aria-pressed=\"false\">⛶</button>\n        </div>\n        <div id=\"empty\">\n            <div class=\"empty-icon\">▦</div>\n            <div>在 Emby 视频详情页或播放页点击“加入更多画面”</div>\n        </div>\n        <div id=\"toast\" role=\"status\"></div>\n    </main>\n    <script src=\"hls.js\"></script>\n    <script src=\"portraitfit.js\"></script>\n    <script src=\"original-clip.js\"></script>\n    <script src=\"player.js\"></script>\n</body>\n</html>\n";
 const PLAYER_CSS = ":root {\n    color-scheme: dark;\n    --preview-width: 280px;\n    background: #080808;\n}\n\n* {\n    box-sizing: border-box;\n}\n\nhtml,\nbody,\n#stage {\n    width: 100%;\n    height: 100%;\n    margin: 0;\n    overflow: hidden;\n}\n\nbody {\n    color: #fff;\n    background: #080808;\n    font-family: system-ui, -apple-system, \"Segoe UI\", sans-serif;\n}\n\n#stage {\n    position: relative;\n}\n\n#stage.controls-hidden {\n    cursor: none;\n}\n\n#grid {\n    display: grid;\n    width: 100%;\n    height: 100%;\n    gap: 1px;\n    padding: 0;\n}\n\n#windowTools {\n    position: fixed;\n    top: 7px;\n    right: 43px;\n    z-index: 12;\n    display: flex;\n    align-items: center;\n    gap: 6px;\n    transition: opacity .18s ease;\n}\n\n#windowTools button {\n    display: inline-flex;\n    width: 30px;\n    height: 30px;\n    align-items: center;\n    justify-content: center;\n    gap: 5px;\n    padding: 0;\n    border: 1px solid rgba(255, 255, 255, .2);\n    border-radius: 999px;\n    color: rgba(255, 255, 255, .9);\n    background: rgba(12, 12, 12, .78);\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .28);\n    font: 18px/1 system-ui, sans-serif;\n    backdrop-filter: blur(7px);\n    cursor: pointer;\n}\n\n#windowTools button:hover {\n    border-color: rgba(117, 204, 111, .72);\n    background: rgba(24, 24, 24, .94);\n}\n\n#windowTools button:disabled {\n    opacity: .55;\n    cursor: wait;\n}\n\n#windowTools button[hidden] { display: none; }\n\n#windowTools .layout-control {\n    display: inline-flex;\n    height: 30px;\n    align-items: center;\n    gap: 4px;\n    padding: 0 7px;\n    border: 1px solid rgba(255, 255, 255, .2);\n    border-radius: 999px;\n    background: rgba(12, 12, 12, .88);\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .28);\n    font-size: 12px;\n    white-space: nowrap;\n}\n\n#windowTools .layout-control[hidden] { display: none; }\n\n#layoutMode {\n    min-width: 0;\n    min-height: 0;\n    height: 28px;\n    padding: 0 2px;\n    border: 0;\n    border-radius: 4px;\n    color: #fff;\n    background: transparent;\n    font: inherit;\n    cursor: pointer;\n}\n\n#layoutMode option { background: #151515; color: white; }\n\n#layoutMode:focus-visible {\n    outline: 2px solid #75cc6f;\n    outline-offset: 1px;\n}\n\n#stage:fullscreen { background: #000; }\n\n#empty {\n    position: absolute;\n    inset: 0;\n    display: flex;\n    flex-direction: column;\n    align-items: center;\n    justify-content: center;\n    gap: 14px;\n    color: #aaa;\n    font-size: 15px;\n    text-align: center;\n}\n\n#empty[hidden] {\n    display: none;\n}\n\n.empty-icon {\n    color: #52b54b;\n    font-size: 44px;\n}\n\n.tile {\n    position: relative;\n    container-type: size;\n    min-width: 0;\n    min-height: 0;\n    overflow: hidden;\n    border: 0;\n    border-radius: 0;\n    background: #000;\n}\n\n.tile video {\n    display: block;\n    touch-action: none;\n    user-select: none;\n    -webkit-user-select: none;\n    -webkit-touch-callout: none;\n    width: 100%;\n    height: 100%;\n    background: #000;\n    object-fit: contain;\n}\n\n.title {\n    position: absolute;\n    top: 0;\n    right: 0;\n    left: 0;\n    z-index: 2;\n    overflow: hidden;\n    padding: 9px 116px 27px 42px;\n    background: linear-gradient(to bottom, rgba(0, 0, 0, .72), transparent);\n    font-size: 13px;\n    font-weight: 600;\n    pointer-events: none;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.drag-handle {\n    position: absolute;\n    top: 6px;\n    left: 7px;\n    z-index: 5;\n    display: grid;\n    width: 27px;\n    height: 28px;\n    padding: 0;\n    border: 0;\n    place-items: center;\n    color: rgba(255, 255, 255, .78);\n    background: transparent;\n    font-size: 18px;\n    line-height: 1;\n    cursor: grab;\n}\n\n.drag-handle:active {\n    cursor: grabbing;\n}\n\n.tile.dragging {\n    opacity: .42;\n}\n\n.tile.drop-before {\n    box-shadow: inset 3px 0 #52b54b;\n}\n\n.tile.drop-after {\n    box-shadow: inset -3px 0 #52b54b;\n}\n\n#grid[data-layout=\"column\"] .tile.drop-before {\n    box-shadow: inset 0 3px #52b54b;\n}\n\n#grid[data-layout=\"column\"] .tile.drop-after {\n    box-shadow: inset 0 -3px #52b54b;\n}\n\n.close {\n    position: absolute;\n    top: 6px;\n    right: 6px;\n    z-index: 5;\n    width: 30px;\n    height: 30px;\n    padding: 0;\n    border: 0;\n    border-radius: 50%;\n    color: #fff;\n    background: rgba(0, 0, 0, .68);\n    font-size: 20px;\n    line-height: 30px;\n    cursor: pointer;\n}\n\n.close:hover {\n    background: #c62828;\n}\n\n.status {\n    position: absolute;\n    inset: 0;\n    z-index: 3;\n    display: flex;\n    align-items: center;\n    justify-content: center;\n    padding: 20px;\n    color: #fff;\n    background: rgba(0, 0, 0, .62);\n    font-size: 14px;\n    text-align: center;\n    cursor: pointer;\n}\n\n.status[hidden] {\n    display: none;\n}\n\n.controls {\n    position: absolute;\n    right: 0;\n    bottom: 0;\n    left: 0;\n    z-index: 4;\n    display: grid;\n    grid-template-areas:\n        \"segments\"\n        \"seek\"\n        \"transport\";\n    grid-template-rows: auto 18px 30px;\n    gap: 5px;\n    padding: 30px 10px 8px;\n    background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, .9));\n}\n\n.segments {\n    grid-area: segments;\n    display: flex;\n    min-width: 0;\n    justify-content: center;\n}\n\n.segments {\n    position: relative;\n}\n\n.segments::before {\n    position: absolute;\n    top: 50%;\n    left: max(7px, calc(50% - 174px));\n    z-index: 1;\n    color: #75cc6f;\n    content: \"↻\";\n    font-size: 14px;\n    pointer-events: none;\n    transform: translateY(-52%);\n}\n\n.segments::after {\n    position: absolute;\n    top: 50%;\n    right: max(8px, calc(50% - 174px));\n    border-top: 5px solid rgba(255, 255, 255, .72);\n    border-right: 4px solid transparent;\n    border-left: 4px solid transparent;\n    content: \"\";\n    pointer-events: none;\n    transform: translateY(-30%);\n}\n\n.segments select {\n    appearance: none;\n    width: min(100%, 360px);\n    min-width: 0;\n    height: 29px;\n    padding: 0 29px 0 29px;\n    border: 1px solid rgba(255, 255, 255, .18);\n    border-radius: 999px;\n    color: rgba(255, 255, 255, .94);\n    background: linear-gradient(180deg, rgba(40, 40, 40, .9), rgba(17, 17, 17, .9));\n    box-shadow: inset 0 1px rgba(255, 255, 255, .06), 0 2px 8px rgba(0, 0, 0, .2);\n    font: 12px system-ui, sans-serif;\n    cursor: pointer;\n}\n\n.segments select:hover,\n.segments select:focus {\n    border-color: rgba(117, 204, 111, .58);\n    outline: none;\n}\n\n.segments select option {\n    color: #171717;\n    background: #f4f4f4;\n}\n\n.segments select option:checked {\n    color: #fff;\n    background: #397f35;\n}\n\n.segments select option:disabled {\n    color: #666;\n    background: #e7e7e7;\n}\n\n.segments select:disabled {\n    color: rgba(255, 255, 255, .5);\n    cursor: default;\n    opacity: .72;\n}\n\n.seek {\n    position: relative;\n    grid-area: seek;\n    height: 18px;\n}\n\n.seek > input {\n    width: 100%;\n    height: 18px;\n    margin: 0;\n    accent-color: #52b54b;\n    cursor: pointer;\n}\n\n.preview {\n    position: absolute;\n    bottom: 58px;\n    width: var(--preview-width);\n    min-height: 34px;\n    overflow: hidden;\n    border-radius: 6px;\n    color: #fff;\n    background: #111;\n    box-shadow: 0 4px 16px rgba(0, 0, 0, .68);\n    pointer-events: none;\n    transform: translateX(-50%);\n}\n\n.preview.no-image {\n    min-height: 0;\n    border: 1px solid rgba(255, 255, 255, .2);\n    border-radius: 999px;\n    background: rgba(12, 12, 12, .94);\n    box-shadow: 0 3px 12px rgba(0, 0, 0, .52);\n}\n\n.preview[hidden],\n.preview-image[hidden] {\n    display: none;\n}\n\n.preview-image {\n    width: 100%;\n    aspect-ratio: 16 / 9;\n    background: #000 center / contain no-repeat;\n}\n\n.preview-text {\n    overflow: hidden;\n    padding: 5px 8px;\n    font-size: 12px;\n    text-align: center;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.preview.no-image .preview-text {\n    padding: 6px 11px;\n    color: rgba(255, 255, 255, .94);\n    font-size: 11px;\n    font-variant-numeric: tabular-nums;\n    letter-spacing: .02em;\n}\n\n.transport {\n    grid-area: transport;\n    display: flex;\n    min-width: 0;\n    height: 30px;\n    align-items: center;\n    gap: 8px;\n}\n\n.play {\n    flex: none;\n    width: 34px;\n    height: 30px;\n    padding: 0;\n    border: 0;\n    border-radius: 5px;\n    color: #fff;\n    background: rgba(255, 255, 255, .15);\n    font-size: 16px;\n    cursor: pointer;\n}\n\n.mute {\n    display: grid;\n    flex: none;\n    place-items: center;\n    height: 30px;\n    padding: 0 3px;\n    border: 0;\n    border-radius: 5px;\n    color: #fff;\n    background: transparent;\n    cursor: pointer;\n}\n\n.mute:hover { background: #ffffff26; }\n\n.volume {\n    display: flex;\n    width: min(34%, 150px);\n    min-width: 0;\n    align-items: center;\n}\n\n.volume input {\n    width: 100%;\n    min-width: 0;\n    accent-color: #52b54b;\n}\n\n.time {\n    margin-left: auto;\n    font-size: 11px;\n    white-space: nowrap;\n}\n\n.title,\n.close,\n.status,\n.controls {\n    transition: opacity .18s ease;\n}\n\n.controls-hidden .title,\n.controls-hidden .close,\n.controls-hidden .drag-handle,\n.controls-hidden #windowTools,\n.controls-hidden .status[data-phase=\"clip-cache\"],\n.controls-hidden .status[data-phase=\"memory-ready\"],\n.controls-hidden .controls {\n    opacity: 0;\n    pointer-events: none;\n}\n\n.controls-hidden #windowTools:focus-within {\n    opacity: 1;\n    pointer-events: auto;\n}\n\n#toast {\n    position: fixed;\n    right: 18px;\n    bottom: 18px;\n    z-index: 20;\n    max-width: min(390px, calc(100vw - 36px));\n    padding: 10px 13px;\n    border: 1px solid rgba(255, 255, 255, .16);\n    border-radius: 7px;\n    color: #fff;\n    background: rgba(20, 20, 20, .95);\n    box-shadow: 0 7px 24px rgba(0, 0, 0, .45);\n    font-size: 13px;\n    opacity: 0;\n    pointer-events: none;\n    transform: translateY(7px);\n    transition: opacity .18s ease, transform .18s ease;\n}\n\n#toast.visible {\n    opacity: 1;\n    transform: translateY(0);\n}\n\n@media (max-width: 620px) {\n    #windowTools {\n        top: 41px;\n    }\n\n    #stage.has-layout-control #windowTools {\n        top: 7px;\n    }\n\n    #stage.has-layout-control #grid {\n        padding-top: 44px;\n    }\n}\n\n@container (max-height: 260px) and (min-width: 380px) {\n    .controls {\n        grid-template-areas: \"seek seek\" \"segments transport\";\n        grid-template-columns: minmax(130px, .8fr) minmax(210px, 1.2fr);\n        grid-template-rows: 18px 30px;\n    }\n\n    .segments select {\n        width: 100%;\n    }\n\n    .preview {\n        bottom: 24px;\n    }\n}\n\n@container (max-width: 379px) {\n    .controls { grid-template-columns: minmax(0, 1fr); padding-inline: 6px; }\n    .transport { gap: 4px; }\n    .time { font-size: 10px; }\n}\n\n/* Keep the second touch on the picture, even over the transport controls. */\n.tile.touching-video :is(.controls, .close, .drag-handle),\n#stage:has(.tile.touching-video) #windowTools,\n.status:is([data-phase=\"clip-cache\"], [data-phase=\"memory-ready\"]) {\n    pointer-events: none;\n}\n\n/* Mobile controls are shared by the server, userscript and extension. */\n.touch-player .volume[hidden] { display: none; }\n.touch-player .mute svg { width: 21px; height: 21px; }\n.touch-player .controls { pointer-events: none; }\n.touch-player:not(.controls-hidden) .tile:not(.touching-video) .controls :is(button, input, select:enabled) { pointer-events: auto; }\n.touch-player button { -webkit-tap-highlight-color: transparent; }\n.touch-player.has-layout-control #grid { padding-top: 46px; }\nbody:not([data-multi-window=\"web\"]) .touch-player #windowTools { top: 4px; right: 48px; }\n.touch-player #windowTools button { width: 38px; height: 38px; }\n.touch-player #windowTools .layout-control { height: 38px; font-size: 13px; }\n.touch-player #layoutMode { height: 36px; }\n#stage.touch-player.has-layout-control #windowTools { top: calc(4px + env(safe-area-inset-top)); }\n.touch-player #toast { bottom: 80px; }\n:where(.touch-player) .drag-handle, :where(.touch-player) .close { top: 4px; height: 38px; width: 38px; touch-action: none; user-select: none; -webkit-user-select: none; }\n:where(.touch-player) .drag-handle { left: 0; }\n:where(.touch-player) .close { right: 4px; }\n:where(.touch-player) .title { padding: 12px 47px 24px 37px; }\n:where(.touch-player) .status { padding: 20px 8px; background: #05080ba8; }\n:where(.touch-player) .status[data-phase=\"tap-to-play\"] { z-index: 4; inset: 42px 0 38px; }\n:where(.touch-player) .controls {\n    grid-template-areas: \"segments\" \"seek\" \"transport\";\n    grid-template-columns: minmax(0,1fr);\n    grid-template-rows: 34px 22px 36px;\n    gap: 3px;\n    padding: 20px 10px 7px;\n}\n:where(.touch-player) .segments select { height: 34px; }\n:where(.touch-player) .segments:has(select:disabled) { visibility: hidden; }\n:where(.touch-player) .seek, :where(.touch-player) .seek input { height: 22px; }\n:where(.touch-player) .seek input, :where(.touch-player) .volume input { touch-action: none; }\n:where(.touch-player) .transport { height: 36px; gap: 6px; }\n:where(.touch-player) .play, :where(.touch-player) .mute {\n    display: grid;\n    place-items: center;\n    flex: 0 0 36px;\n    padding: 0;\n    height: 36px;\n    border-radius: 50%;\n    background: #252a2ecc;\n}\n:where(.touch-player) .mute[aria-pressed=false] { color: var(--accent, #9aeacb); }\n:where(.touch-player) .time { font-size: 12px; font-variant-numeric: tabular-nums; }\n:where(.touch-player) .preview { bottom: 28px; }\n@container (max-width: 320px) {\n    :where(.touch-player) .volume { display: none; }\n    :where(.touch-player) .time { font-size: 10px; }\n    :where(.touch-player) .controls { padding-inline: 5px; }\n    :where(.touch-player) .transport { gap: 2px; }\n    :where(.touch-player) .title { font-size: 12px; }\n    :where(.touch-player) .tile:nth-child(n) .title { top: 42px; padding: 2px 8px 14px; }\n}\n@container (max-width: 200px) {\n    :where(.touch-player) .time { white-space: normal; text-align: right; max-width: 66px; line-height: 1.2; }\n    :where(.touch-player) .segments select { padding: 0 22px; }\n}\n@container (max-height: 220px) {\n    :where(.touch-player) .controls { padding: 0 6px 4px; gap: 0; }\n    :where(.touch-player) .segments { width: min(66%, 260px); justify-self: center; }\n    :where(.touch-player) .segments select { padding-inline: 22px; }\n    :where(.touch-player) .status { font-size: 12px; }\n    :where(.touch-player) .status[data-phase=\"tap-to-play\"] { top: 42px; bottom: 60px; }\n    :where(.touch-player) .preview { max-width: 110px; }\n}\n@container (max-height: 220px) and (min-width: 300px) {\n    :where(.touch-player) .controls { grid-template-areas: \"seek seek\" \"segments transport\"; grid-template-rows: 22px 36px; grid-template-columns: minmax(78px,.85fr) 1.3fr; column-gap: 5px; }\n    :where(.touch-player) .segments { width: 100%; }\n    :where(.touch-player) .segments:has(select:disabled) + .seek + .transport { grid-column: 1 / -1; }\n    :where(.touch-player) .volume { display: none; }\n    :where(.touch-player) .time { font-size: 10px; white-space: normal; text-align: right; }\n}\n\n/* Keep the editor in the same tile as its trigger, outside the video transform.\n   The transparent part of the layer must pass gestures through to the video. */\n#stage .tile .embyPortraitFitTools {\n    position: absolute;\n    inset: 0;\n    z-index: 9;\n    pointer-events: none;\n}\n#stage .embyPortraitFitToggle {\n    position: absolute;\n    top: 44px;\n    right: 8px;\n    pointer-events: auto;\n}\n#stage .embyPortraitFitPanel {\n    position: absolute;\n    top: 82px;\n    right: 8px;\n    max-width: calc(100% - 16px);\n    max-height: calc(100% - 90px);\n    overscroll-behavior: contain;\n    pointer-events: auto;\n}\n#stage .embyPortraitFitTools.touching-video .embyPortraitFitToggle { pointer-events: none; }\n#stage.touch-player .embyPortraitFitTools {\n    color: white;\n    font: 14px/1.4 system-ui, sans-serif;\n}\n#stage.touch-player .embyPortraitFitTools button {\n    min-height: 36px;\n    background: #29323b;\n    border: 1px solid #ffffff1c;\n    border-radius: 9px;\n    color: #f3f6f8;\n    padding: 6px 9px;\n}\n#stage.touch-player .embyPortraitFitTools button[aria-pressed=\"true\"] {\n    background: #19483d;\n    color: var(--accent, #9aeacb);\n    border-color: #9aeacb66;\n}\n#stage.touch-player .embyPortraitFitTools .embyPortraitFitToggle {\n    top: 4px;\n    right: auto;\n    left: 39px;\n    display: flex;\n    align-items: center;\n    justify-content: center;\n    gap: 6px;\n    height: 38px;\n    padding: 0;\n    width: 38px;\n    border-radius: 50%;\n    background-color: #0b0e12ba;\n    font-size: 0;\n}\n#stage.touch-player .embyPortraitFitToggle::before {\n    content: \"\";\n    width: 20px;\n    height: 20px;\n    background: currentColor;\n    --lens: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-width='2'%3E%3Ccircle cx='10' cy='10' r='7.3'/%3E%3Cpath d='M15.5 15.5 21 21M10 7v6M7 10h6'/%3E%3C/svg%3E\");\n    -webkit-mask: var(--lens) center/contain no-repeat;\n    mask: var(--lens) center/contain no-repeat;\n}\n#stage.touch-player .tile .title { padding-left: 84px; }\n@container (max-width: 320px) {\n    #stage.touch-player .tile .title { padding: 8px 48px 12px 8px; }\n    #stage.touch-player .embyPortraitFitTools .embyPortraitFitToggle {\n        top: 42px;\n        right: 6px;\n        left: auto;\n    }\n}\n#stage.touch-player .embyPortraitFitPanel {\n    top: 46px;\n    left: 8px;\n    right: auto;\n    width: 340px;\n    max-height: calc(100% - 54px);\n    padding: 14px;\n    background: #11181ff5;\n    border-radius: 16px;\n    border: 1px solid #ffffff29;\n}\n#stage.touch-player .embyPortraitFitHeading { font-size: 16px; line-height: 36px; margin-bottom: 8px; }\n#stage.touch-player .embyPortraitFitClose { width: 36px; font-size: 22px; border-radius: 50%; }\n#stage.touch-player .embyPortraitFitModes button, #stage.touch-player .embyPortraitFitPresets button { flex: 1; }\n#stage.touch-player .embyPortraitFitPresets button { padding-inline: 2px; white-space: nowrap; font-size: 13px; }\n#stage.touch-player .embyPortraitFitPanel label { display: grid; grid-template-columns: minmax(0, 1fr); color: #c4d3dc; }\n#stage.touch-player .embyPortraitFitPanel input[type=\"range\"] { height: 26px; margin: 1px 0; accent-color: var(--accent, #9aeacb); }\n#stage.touch-player .embyPortraitFitHint { color: #c4d3dc; margin-top: 10px; }\n@container (max-height: 260px) {\n    #stage .embyPortraitFitPanel, #stage.touch-player .embyPortraitFitPanel {\n        top: 40px;\n        max-height: calc(100% - 46px);\n        padding: 8px;\n        display: flex;\n        flex-direction: column;\n    }\n    #stage .embyPortraitFitPanel > * { flex: none; }\n    #stage .embyPortraitFitHeading { order: -2; margin-bottom: 0; }\n    #stage .embyPortraitFitPanel label:first-of-type { order: -1; }\n}\n/* A manual four-row layout can leave less than 100 px per pane. Keep\n   the scale and close button on the first line; the rest can scroll. */\n@container (max-height: 170px) and (min-width: 260px) {\n    #stage .embyPortraitFitPanel, #stage.touch-player .embyPortraitFitPanel { padding: 4px 8px; }\n    #stage.touch-player .embyPortraitFitPanel { top: 4px; max-height: calc(100% - 8px); }\n    #stage .embyPortraitFitPanel .embyPortraitFitHeading { font-size: 0; height: 0; margin: 0; }\n    #stage .embyPortraitFitPanel .embyPortraitFitClose {\n        position: absolute;\n        top: 4px;\n        right: 5px;\n        font-size: 18px;\n        line-height: 1;\n    }\n    #stage .embyPortraitFitPanel label:first-of-type {\n        display: grid;\n        grid-template-columns: auto minmax(0, 1fr);\n        align-items: center;\n        gap: 6px;\n        margin: 0 40px 8px 0;\n        font-size: 12px;\n    }\n}\n@container (max-height: 122px) and (min-width: 480px) {\n    #stage:not(.touch-player) .embyPortraitFitToggle,\n    #stage:not(.touch-player) .embyPortraitFitPanel { top: 4px; left: 40px; right: auto; max-height: calc(100% - 8px); }\n    #stage:not(.touch-player) .title { padding-left: 120px; }\n    #stage .controls {\n        grid-template-areas: \"segments seek transport\";\n        grid-template-columns: minmax(0, .8fr) minmax(0, 1fr) minmax(200px, 1fr);\n        grid-template-rows: 36px;\n        align-items: center;\n        gap: 5px;\n        padding: 0 6px 2px;\n    }\n    #stage .segments:has(select:disabled) { display: none; }\n    #stage .segments:has(select:disabled) + .seek { grid-column: 1 / 3; }\n    #stage .transport { grid-column: 3; gap: 4px; }\n}\n#stage .is-editing .embyPortraitFitPanel { width: auto; padding: 6px; }\n#stage .is-editing .embyPortraitFitPanel > :not(.embyPortraitFitDrag) { display: none; }\n#stage .is-editing .embyPortraitFitDrag { width: auto; }\n@media (pointer: coarse) {\n    #stage.touch-player .embyPortraitFitHint { display: none; }\n}\n";
-const OPTIONS_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n    <title>Emby 多画面设置</title>\n    <link rel=\"stylesheet\" href=\"options.css\">\n</head>\n<body>\n    <main>\n        <header>\n            <div class=\"mark\">▦</div>\n            <div>\n                <h1>Emby 多画面设置</h1>\n                <p>设置会自动应用到已打开的多画面窗口。</p>\n            </div>\n        </header>\n\n        <section>\n            <h2>适配的网址</h2>\n            <p class=\"explain site-help\">\n                只有列表中的 HTTP/HTTPS 地址会加载 Emby 多画面功能。省略端口表示允许该主机的任意端口。\n            </p>\n            <div class=\"site-editor\">\n                <input id=\"siteInput\" type=\"text\"\n                    placeholder=\"例如：http://192.168.8.8:8096\"\n                    aria-label=\"Emby 服务器网址\">\n                <button id=\"addSite\" type=\"button\">添加网址</button>\n            </div>\n            <div id=\"siteError\" role=\"alert\"></div>\n            <ul id=\"siteList\" aria-label=\"已适配的网址\"></ul>\n            <p class=\"site-note\">支持示例：<code>https://emby.example.com</code>、<code>https://*.example.com</code>。修改后请刷新 Emby 页面。</p>\n        </section>\n\n        <section>\n            <label class=\"mute-setting\">\n                新画面默认静音\n                <input id=\"defaultMuted\" type=\"checkbox\" aria-describedby=\"muteNote\">\n            </label>\n            <p class=\"site-note\" id=\"muteNote\">仅影响之后加入的视频。关闭静音后，如果浏览器限制有声自动播放，点击画面即可开始播放。</p>\n        </section>\n\n        <section>\n            <div class=\"setting-head\">\n                <label for=\"previewWidth\">进度预览窗口宽度</label>\n                <output id=\"previewWidthValue\" for=\"previewWidth\">280 px</output>\n            </div>\n            <input id=\"previewWidth\" type=\"range\" min=\"180\" max=\"520\" step=\"10\" value=\"280\">\n            <div class=\"scale\"><span>180 px</span><span>520 px</span></div>\n            <div id=\"previewSample\">\n                <div class=\"sample-image\">预览画面</div>\n                <div class=\"sample-time\">章节名称 · 12:34</div>\n            </div>\n        </section>\n\n        <section>\n            <div class=\"setting-head\">\n                <label for=\"controlsIdleSeconds\">控件自动隐藏延迟</label>\n                <output id=\"controlsIdleSecondsValue\"\n                    for=\"controlsIdleSeconds\">2.5 秒</output>\n            </div>\n            <input id=\"controlsIdleSeconds\" type=\"range\"\n                min=\"0.5\" max=\"30\" step=\"0.5\" value=\"2.5\">\n            <div class=\"scale\"><span>0.5 秒</span><span>30 秒</span></div>\n            <p class=\"site-note\">\n                鼠标、键盘停止操作后，标题、播放控件和缓存进度提示会在设定时间后一起隐藏。\n            </p>\n        </section>\n\n        <section>\n            <h2>循环片段缓存</h2>\n            <p class=\"explain cache-help\" id=\"cacheNote\">\n                选择循环片段后，可直连的 MP4 会优先在本机缓存原片片段，保留原画质，无需服务器转码。原片缓存不可用时，播放器会尝试缓存 HLS 分片或继续在线循环。\n            </p>\n            <div class=\"cache-setting\">\n                <label for=\"mediaCacheMode\">片段缓存方式</label>\n                <select id=\"mediaCacheMode\" aria-describedby=\"cacheNote\">\n                    <option value=\"memory\">每路内存缓存</option>\n                    <option value=\"off\">关闭缓存，在线循环</option>\n                </select>\n            </div>\n            <div id=\"cacheLimitRow\">\n                <div class=\"setting-head\">\n                    <label for=\"mediaCacheLimitMb\">每路最大缓存</label>\n                    <output id=\"mediaCacheLimitValue\" for=\"mediaCacheLimitMb\">4 GB</output>\n                </div>\n                <input id=\"mediaCacheLimitMb\" type=\"range\"\n                    min=\"256\" max=\"16384\" step=\"256\" value=\"4096\">\n                <div class=\"scale\"><span>256 MB</span><span>16 GB</span></div>\n            </div>\n            <p class=\"site-note\">\n                容量上限按画面分别计算。关闭画面会释放该路缓存。关闭片段缓存后仍可在线循环，播放时会继续读取服务器。\n            </p>\n        </section>\n\n        <section>\n            <h2>多画面窗口</h2>\n            <p class=\"explain\">窗口大小会在拖动后自动记忆。重置后，下次新建窗口使用 1100 × 720。</p>\n            <button id=\"resetWindow\" type=\"button\">恢复默认窗口大小</button>\n        </section>\n\n        <div id=\"saved\" role=\"status\">设置已保存</div>\n    </main>\n    <script src=\"options.js\"></script>\n</body>\n</html>\n";
+const OPTIONS_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n    <title>Emby 多画面设置</title>\n    <link rel=\"stylesheet\" href=\"options.css\">\n</head>\n<body>\n    <main>\n        <header>\n            <div class=\"mark\">▦</div>\n            <div>\n                <h1>Emby 多画面设置</h1>\n                <p>设置会自动应用到已打开的多画面窗口。</p>\n            </div>\n        </header>\n\n        <section>\n            <h2>适配的网址</h2>\n            <p class=\"explain site-help\">\n                只有列表中的 HTTP/HTTPS 地址会加载 Emby 多画面功能。省略端口表示允许该主机的任意端口。\n            </p>\n            <div class=\"site-editor\">\n                <input id=\"siteInput\" type=\"text\"\n                    placeholder=\"例如：http://192.168.8.8:8096\"\n                    aria-label=\"Emby 服务器网址\">\n                <button id=\"addSite\" type=\"button\">添加网址</button>\n            </div>\n            <div id=\"siteError\" role=\"alert\"></div>\n            <ul id=\"siteList\" aria-label=\"已适配的网址\"></ul>\n            <p class=\"site-note\">支持示例：<code>https://emby.example.com</code>、<code>https://*.example.com</code>。修改后请刷新 Emby 页面。</p>\n        </section>\n\n        <section>\n            <label class=\"mute-setting\">\n                新画面默认静音\n                <input id=\"defaultMuted\" type=\"checkbox\" aria-describedby=\"muteNote\">\n            </label>\n            <p class=\"site-note\" id=\"muteNote\">仅影响之后加入的视频。关闭静音后，如果浏览器限制有声自动播放，点击画面即可开始播放。</p>\n        </section>\n\n        <section>\n            <div class=\"setting-head\">\n                <label for=\"previewWidth\">进度预览窗口宽度</label>\n                <output id=\"previewWidthValue\" for=\"previewWidth\">280 px</output>\n            </div>\n            <input id=\"previewWidth\" type=\"range\" min=\"180\" max=\"520\" step=\"10\" value=\"280\">\n            <div class=\"scale\"><span>180 px</span><span>520 px</span></div>\n            <div id=\"previewSample\">\n                <div class=\"sample-image\">预览画面</div>\n                <div class=\"sample-time\">章节名称 · 12:34</div>\n            </div>\n        </section>\n\n        <section>\n            <div class=\"setting-head\">\n                <label for=\"controlsIdleSeconds\">控件自动隐藏延迟</label>\n                <output id=\"controlsIdleSecondsValue\"\n                    for=\"controlsIdleSeconds\">2.5 秒</output>\n            </div>\n            <input id=\"controlsIdleSeconds\" type=\"range\"\n                min=\"0.5\" max=\"30\" step=\"0.5\" value=\"2.5\">\n            <div class=\"scale\"><span>0.5 秒</span><span>30 秒</span></div>\n            <p class=\"site-note\">\n                鼠标、键盘停止操作后，标题、播放控件和缓存进度提示会在设定时间后一起隐藏。\n            </p>\n        </section>\n\n        <section>\n            <h2>循环片段缓存</h2>\n            <p class=\"explain cache-help\" id=\"cacheNote\">\n                选中循环片段后优先读取原片，缓存完成后从内存循环。无法读取原片时尝试缓存 HLS 分片。两种方式均不可用时，播放一遍后暂停。\n            </p>\n            <div class=\"cache-setting\">\n                <label for=\"mediaCacheMode\">片段缓存方式</label>\n                <select id=\"mediaCacheMode\" aria-describedby=\"cacheNote\">\n                    <option value=\"memory\">每路内存缓存</option>\n                    <option value=\"off\">关闭缓存，在线循环</option>\n                </select>\n            </div>\n            <div id=\"cacheLimitRow\">\n                <div class=\"setting-head\">\n                    <label for=\"mediaCacheLimitMb\">每路最大缓存</label>\n                    <output id=\"mediaCacheLimitValue\" for=\"mediaCacheLimitMb\">4 GB</output>\n                </div>\n                <input id=\"mediaCacheLimitMb\" type=\"range\"\n                    min=\"256\" max=\"16384\" step=\"256\" value=\"4096\">\n                <div class=\"scale\"><span>256 MB</span><span>16 GB</span></div>\n            </div>\n            <p class=\"site-note\">\n                容量上限按画面分别计算。关闭画面会释放该路缓存。关闭片段缓存后仍可在线循环，播放时会继续读取服务器。\n            </p>\n        </section>\n\n        <section>\n            <h2>多画面窗口</h2>\n            <p class=\"explain\">窗口大小会在拖动后自动记忆。重置后，下次新建窗口使用 1100 × 720。</p>\n            <button id=\"resetWindow\" type=\"button\">恢复默认窗口大小</button>\n        </section>\n\n        <div id=\"saved\" role=\"status\">设置已保存</div>\n    </main>\n    <script src=\"options.js\"></script>\n</body>\n</html>\n";
 const OPTIONS_CSS = ":root {\n    color-scheme: dark;\n    background: #111;\n}\n\n* {\n    box-sizing: border-box;\n}\n\nbody {\n    margin: 0;\n    color: #eee;\n    background: #111;\n    font-family: system-ui, -apple-system, \"Segoe UI\", sans-serif;\n}\n\nmain {\n    width: min(720px, calc(100vw - 32px));\n    margin: 36px auto;\n}\n\nheader {\n    display: flex;\n    align-items: center;\n    gap: 16px;\n    margin-bottom: 26px;\n}\n\n.mark {\n    color: #52b54b;\n    font-size: 44px;\n}\n\nh1,\nh2,\np {\n    margin: 0;\n}\n\nh1 {\n    font-size: 25px;\n}\n\nh2 {\n    margin-bottom: 9px;\n    font-size: 17px;\n}\n\nheader p,\n.explain {\n    margin-top: 5px;\n    color: #aaa;\n    font-size: 13px;\n}\n\nsection {\n    margin-bottom: 18px;\n    padding: 20px;\n    border: 1px solid #333;\n    border-radius: 10px;\n    background: #1a1a1a;\n}\n\n.site-help {\n    margin-bottom: 13px;\n}\n\n.site-editor {\n    display: flex;\n    align-items: stretch;\n    gap: 8px;\n}\n\n.site-editor input {\n    min-width: 0;\n    flex: 1;\n    padding: 9px 11px;\n    border: 1px solid #444;\n    border-radius: 6px;\n    color: #fff;\n    background: #111;\n    font: 13px system-ui, sans-serif;\n}\n\n.site-editor input:focus {\n    border-color: #62ba5d;\n    outline: none;\n    box-shadow: 0 0 0 2px rgba(82, 181, 75, .18);\n}\n\n.site-editor button {\n    margin-top: 0;\n}\n\n#siteError {\n    min-height: 19px;\n    padding-top: 5px;\n    color: #ff8b8b;\n    font-size: 12px;\n}\n\n#siteList {\n    display: grid;\n    gap: 7px;\n    margin: 5px 0 0;\n    padding: 0;\n    list-style: none;\n}\n\n#siteList li {\n    display: flex;\n    min-width: 0;\n    align-items: center;\n    gap: 10px;\n    padding: 8px 9px 8px 11px;\n    border: 1px solid #333;\n    border-radius: 7px;\n    background: #141414;\n}\n\n#siteList code {\n    overflow: hidden;\n    flex: 1;\n    color: #d7d7d7;\n    font-size: 12px;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n#siteList button {\n    margin: 0;\n    padding: 4px 9px;\n    border-color: #493838;\n    color: #ffb0b0;\n    font-size: 12px;\n}\n\n.site-note {\n    margin-top: 11px;\n    color: #888;\n    font-size: 12px;\n}\n\n.site-note code {\n    color: #aaa;\n}\n\n.cache-help {\n    margin-bottom: 15px;\n}\n\n.cache-setting {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    gap: 16px;\n    margin-bottom: 18px;\n}\n\n.cache-setting label {\n    font-weight: 600;\n}\n\n.cache-setting select {\n    min-width: 180px;\n    padding: 8px 30px 8px 10px;\n    border: 1px solid #444;\n    border-radius: 6px;\n    color: #eee;\n    background: #222;\n}\n\n#cacheLimitRow.is-disabled,\n.cache-setting select:disabled {\n    opacity: .42;\n}\n\n@media (max-width: 480px) {\n    main { margin-block: 20px; }\n    section { padding: 16px; }\n    .cache-setting { align-items: stretch; flex-direction: column; gap: 6px; }\n    .cache-setting select { min-width: 0; width: 100%; min-height: 42px; }\n    .site-note { overflow-wrap: anywhere; }\n    #saved { max-width: calc(100vw - 44px); }\n}\n\n#mediaCacheLimitMb {\n    width: 100%;\n    accent-color: #52b54b;\n}\n\n.mute-setting {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    font-weight: 600;\n    cursor: pointer;\n}\n\n#defaultMuted {\n    width: 20px;\n    height: 20px;\n    margin: 0;\n    accent-color: #52b54b;\n    cursor: pointer;\n}\n\n.setting-head {\n    display: flex;\n    justify-content: space-between;\n    margin-bottom: 14px;\n}\n\n.setting-head label {\n    font-weight: 600;\n}\n\noutput {\n    color: #75cc6f;\n    font-variant-numeric: tabular-nums;\n}\n\n#previewWidth,\n#controlsIdleSeconds {\n    width: 100%;\n    accent-color: #52b54b;\n}\n\n.scale {\n    display: flex;\n    justify-content: space-between;\n    color: #888;\n    font-size: 11px;\n}\n\n#previewSample {\n    width: 280px;\n    max-width: 100%;\n    margin: 22px auto 0;\n    overflow: hidden;\n    border-radius: 7px;\n    background: #0b0b0b;\n    box-shadow: 0 5px 20px rgba(0, 0, 0, .45);\n}\n\n.sample-image {\n    display: flex;\n    aspect-ratio: 16 / 9;\n    align-items: center;\n    justify-content: center;\n    color: #777;\n    background: linear-gradient(135deg, #151515, #292929);\n}\n\n.sample-time {\n    padding: 6px 8px;\n    font-size: 12px;\n    text-align: center;\n}\n\nbutton {\n    margin-top: 15px;\n    padding: 8px 14px;\n    border: 1px solid #4a4a4a;\n    border-radius: 6px;\n    color: #fff;\n    background: #2a2a2a;\n    cursor: pointer;\n}\n\nbutton:hover {\n    background: #343434;\n}\n\n#saved {\n    position: fixed;\n    right: 22px;\n    bottom: 20px;\n    padding: 9px 12px;\n    border-radius: 6px;\n    color: #fff;\n    background: #2d7d2a;\n    opacity: 0;\n    transform: translateY(7px);\n    transition: opacity .18s ease, transform .18s ease;\n}\n\n#saved.visible {\n    opacity: 1;\n    transform: translateY(0);\n}\n";
 const ENTRY_CSS = "#emby-multiwindow-toast {\n    position: fixed;\n    right: max(22px, env(safe-area-inset-right));\n    bottom: max(22px, env(safe-area-inset-bottom));\n    z-index: 2147483647;\n    max-width: min(380px, calc(100vw - 44px));\n    padding: 11px 14px;\n    border: 1px solid rgba(255, 255, 255, .16);\n    border-radius: 8px;\n    color: #fff;\n    background: rgba(16, 16, 16, .96);\n    box-shadow: 0 8px 30px rgba(0, 0, 0, .42);\n    font: 14px/1.45 system-ui, -apple-system, \"Segoe UI\", sans-serif;\n    opacity: 0;\n    pointer-events: none;\n    transform: translateY(8px);\n    transition: opacity .18s ease, transform .18s ease;\n}\n\n#emby-multiwindow-toast.is-visible {\n    opacity: 1;\n    transform: translateY(0);\n}\n\n.emby-multiwindow-detail-button {\n    display: inline-flex;\n    align-items: center;\n    gap: .5em;\n}\n\n.emby-multiwindow-icon {\n    color: #52b54b;\n    font-size: 1.15em;\n}\n\n#emby-multiwindow-launcher {\n    position: fixed;\n    right: max(22px, env(safe-area-inset-right));\n    bottom: max(22px, env(safe-area-inset-bottom));\n    z-index: 2147483646;\n    display: inline-flex;\n    min-height: 42px;\n    align-items: center;\n    gap: 8px;\n    padding: 0 16px;\n    border: 1px solid rgba(255, 255, 255, .2);\n    border-radius: 999px;\n    color: #fff;\n    background: rgba(18, 18, 18, .92);\n    box-shadow: 0 6px 24px rgba(0, 0, 0, .35);\n    font: 600 14px/1 system-ui, -apple-system, \"Segoe UI\", sans-serif;\n    cursor: pointer;\n    transition: background .16s ease, opacity .16s ease, transform .16s ease;\n}\n\n#emby-multiwindow-launcher[hidden] {\n    display: none;\n}\n\n#emby-multiwindow-launcher:hover {\n    background: rgba(35, 35, 35, .98);\n    transform: translateY(-1px);\n}\n\n#emby-multiwindow-launcher:disabled,\n.emby-multiwindow-detail-button:disabled {\n    cursor: wait;\n    opacity: .62;\n}\n";
 const Hls = globalThis.Hls || unsafeWindow.Hls;
@@ -1009,9 +1009,15 @@ var EmbyOriginalClip = (function () {
     // Request explicit, bounded ranges. A proxy ignoring Range must never
     // cause an entire movie to be buffered as a fallback.
     function reader(url, signal) {
-        let total, etag;
+        let total, etag, prefix;
         async function read(start, length) {
             check(length > 0 && start >= 0 && (!total || start + length <= total));
+            // A tail-indexed MP4 may already have its first media samples in
+            // the header probe. Do not request those bytes a second time.
+            if (prefix && start < prefix.length) {
+                const known = prefix.subarray(start, start + length);
+                return known.length === length ? known : join(known, await read(prefix.length, length - known.length));
+            }
             const response = await fetch(url, {
                 headers: {Range: 'bytes=' + start + '-' + (start + length - 1)},
                 signal, credentials: 'omit', cache: 'no-store', maxResponseBytes: length
@@ -1053,15 +1059,20 @@ var EmbyOriginalClip = (function () {
         }
 
         async function index(limit) {
-            const prefix = await read(0, Math.min(16384, limit));
+            prefix = await read(0, Math.min(16384, limit));
             let ftyp, moov;
             const media = [];
             // Skip mdat by its declared size, including 64-bit movie files
             // with the index at the end. Never scan compressed media for tags.
             for (let pos = 0, n = 0; pos < total;) {
                 check(++n <= 64);
-                const buf = pos + 16 <= prefix.length ? prefix.subarray(pos) :
-                    await read(pos, Math.min(16, total - pos));
+                // Ordinary headers are only eight bytes. Reading sixteen
+                // would also fetch the next header or the first sample twice.
+                check(total - pos >= 8);
+                let buf = pos + 8 <= prefix.length ? prefix.subarray(pos) : await read(pos, 8);
+                if (view(buf).getUint32(0) === 1 && buf.length < 16) {
+                    buf = join(buf, await read(pos + buf.length, 16 - buf.length));
+                }
                 const {type, length, skip} = header(buf, total - pos);
                 if (type === 'ftyp' || type === 'moov') {
                     check(length <= Math.min(limit, type === 'moov' ? MAX_INDEX : 4096));
@@ -1173,6 +1184,28 @@ var EmbyOriginalClip = (function () {
         return {lookup, trim};
     }
 
+    function videoMime(codec, stsd) {
+        // FullBox + entry count + VisualSampleEntry, then its codec configuration.
+        const config = children(stsd.body.subarray(94));
+        const hex = n => n.toString(16).padStart(2, '0');
+        if (codec === 'avc1' || codec === 'avc3') {
+            return codec + '.' + Array.from(config.avcC.body.subarray(1, 4), hex).join('');
+        }
+        if (codec === 'av01') {
+            const [, profile, flags] = config.av1C.body;
+            const level = String(profile & 31).padStart(2, '0') + (flags & 128 ? 'H' : 'M');
+            return [codec, profile >> 5, level, flags & 64 ? (flags & 32 ? '12' : '10') : '08'].join('.');
+        }
+        const hvc = config.hvcC.body;
+        const profile = ['', 'A', 'B', 'C'][hvc[1] >> 6] + (hvc[1] & 31);
+        const level = (hvc[1] & 32 ? 'H' : 'L') + hvc[12];
+        let bits = config.hvcC.data.getUint32(2), compat = 0;
+        for (let i = 0; i < 32; i++, bits >>>= 1) compat = 2 * compat + (bits & 1);
+        const constraints = Array.from(hvc.subarray(6, 12), hex);
+        while (constraints.at(-1) === '00') constraints.pop();
+        return [codec, profile, compat.toString(16), level, ...constraints].join('.');
+    }
+
     function trackInfo(trak, movieScale) {
         const {tkhd, edts, mdia} = children(trak.body);
         const {mdhd, hdlr, minf} = children(mdia.body);
@@ -1247,7 +1280,53 @@ var EmbyOriginalClip = (function () {
             }
             return {chunks, render};
         }
-        return {kind, keyframe, cut};
+
+        // MSE needs an empty sample table in the initialization segment, then
+        // the original decode times, composition offsets and sizes per sample.
+        function fragmented() {
+            const id = tkhd.data.getUint32(tkhd.body[0] ? 20 : 12);
+            const mime = kind === 'vide' ? videoMime(codec, stsd) : 'mp4a.40.2';
+            const empty = box('stbl', stsd.raw, box('stts', words(0, 0)), box('stsc', words(0, 0)),
+                box('stsz', words(0, 0, 0)), box('stco', words(0, 0)));
+            const info = box('minf', (kind === 'vide' ? vmhd : smhd).raw, dinf.raw, empty);
+            const init = box('trak', tkhd.raw, edts?.raw || words(), box('mdia', mdhd.raw, hdlr.raw, info));
+            const trex = box('trex', words(0, id, 1, 0, 0, 0));
+            function run(start, end) {
+                const first = kind === 'vide' ? start.first : start.first === 0 ? 0 : sampleAt(start.offset);
+                const last = !end ? count : kind === 'vide' ? end.first : sampleAt(end.offset);
+                if (last === first) return null;
+                check(last > first && last <= count && last - first <= 65536);
+                const chunks = selectChunks(tables, first, last, fixed, count);
+                const entries = new Uint8Array((last - first) * 16);
+                const data = view(entries);
+                function fill(times, offset) {
+                    const runs = view(times.trim(first, last));
+                    let at = offset;
+                    for (let i = 16; i < runs.byteLength; i += 8) {
+                        const delta = runs.getUint32(i + 4);
+                        for (let j = runs.getUint32(i); j > 0; j--, at += 16) data.setUint32(at, delta);
+                    }
+                }
+                fill(decode, 0);
+                if (composition) fill(composition, 12);
+                let sync = 0;
+                while (sync < syncCount && syncAt(sync) < first) sync++;
+                for (let i = first; i < last; i++) {
+                    const at = (i - first) * 16;
+                    const key = !stss || (sync < syncCount && syncAt(sync) === i);
+                    if (stss && key) sync++;
+                    data.setUint32(at + 4, fixed || stsz.data.getUint32(12 + i * 4));
+                    data.setUint32(at + 8, key ? 0x02000000 : 0x01010000);
+                }
+                const dts = decode.lookup(first);
+                const header = box('traf', box('tfhd', words(0x020000, id)),
+                    box('tfdt', words(0x01000000, Math.floor(dts / 4294967296), dts)),
+                    box('trun', words(0x01000f01, last - first, 0), entries));
+                return {header, chunks, dataOffset: header.length - entries.length - 4};
+            }
+            return {kind, init, trex, mime, run, keyframe};
+        }
+        return {kind, keyframe, cut, fragmented};
     }
 
     // Split the two boundary chunks at sample boundaries. Chunks on disk may
@@ -1356,7 +1435,139 @@ var EmbyOriginalClip = (function () {
         return {blob, offset, duration, start, end};
     }
 
-    return {create};
+    // Multiple native <video> elements can occupy all HTTP/1.1 connections
+    // to Emby. Additional windows read bounded ranges and feed unchanged samples
+    // to the browser as fragmented MP4. This never requests a server transcode.
+    async function fragments(url, signal) {
+        const file = reader(url, signal);
+        const {ftyp, moov, media} = await file.index(MAX_INDEX);
+        const movie = clock(moov.mvhd);
+        const duration = movie.duration / movie.scale;
+        const tracks = moov.trak.map(trak => trackInfo(trak, movie.scale)).filter(Boolean).map(t => t.fragmented());
+        const video = tracks.filter(t => t.kind === 'vide');
+        check(video.length === 1 && tracks.length <= 2);
+        const mime = 'video/mp4; codecs="' + tracks.map(t => t.mime).join(',') + '"';
+        const init = join(ftyp, box('moov', moov.mvhd.raw, ...tracks.map(t => t.init),
+            box('mvex', ...tracks.map(t => t.trex))));
+        let sequence = 0;
+        async function read(start) {
+            // Never split a GOP. Large gaps between sync samples are bounded
+            // by the per-fragment size check, with native playback as fallback.
+            let end = null;
+            for (let time = start.offset + 4; time < duration; time += 4) {
+                const point = video[0].keyframe(time);
+                if (point.first > start.first && point.offset > start.offset) { end = point; break; }
+                check(time - start.offset <= 60);
+            }
+            const runs = tracks.map(t => t.run(start, end)).filter(Boolean);
+            let length = 0;
+            const offset = 8 + 16 + runs.reduce((n, r) => n + r.header.length, 0) + 8;
+            for (const run of runs) {
+                view(run.header).setUint32(run.dataOffset, offset + length);
+                for (const chunk of run.chunks) {
+                    check(media.some(m => m.start <= chunk.start && chunk.end <= m.end));
+                    chunk.position = offset + length;
+                    length += chunk.end - chunk.start;
+                }
+            }
+            check(length > 0 && length <= 32 * MiB);
+            const output = new Uint8Array(offset + length);
+            output.set(box('moof', box('mfhd', words(0, ++sequence)), ...runs.map(r => r.header)));
+            output.set(words(length + 8, 0x6d646174), offset - 8);
+            const chunks = runs.flatMap(r => r.chunks).sort((a, b) => a.start - b.start);
+            for (let i = 0, requests = 0; i < chunks.length;) {
+                let last = i;
+                const base = chunks[i].start;
+                while (last + 1 < chunks.length && chunks[last + 1].start <= chunks[last].end + 16384 &&
+                    chunks[last + 1].end - base <= 2 * MiB) last++;
+                check(++requests <= 128);
+                const bytes = await file.read(base, chunks[last].end - base);
+                while (i <= last) {
+                    const chunk = chunks[i++];
+                    output.set(bytes.subarray(chunk.start - base, chunk.end - base), chunk.position);
+                }
+            }
+            return {bytes: output, end};
+        }
+        return {init, duration, mime, seek: video[0].keyframe, read};
+    }
+
+    // Keep one request in flight per pane. A seek outside the current buffer
+    // discards stale bytes and restarts at the preceding keyframe.
+    function stream(video, url, start, fallback) {
+        const source = new MediaSource();
+        const objectUrl = URL.createObjectURL(source);
+        const controller = new AbortController();
+        const {signal} = controller;
+        let index, buffer, cursor, loading = false, seek = start, initialized = false;
+        function fail() {
+            if (!signal.aborted) fallback();
+        }
+        function onSeeking() {
+            if (!buffer) return;
+            const t = video.currentTime;
+            for (let i = 0; i < buffer.buffered.length; i++) {
+                if (t >= buffer.buffered.start(i) && t < buffer.buffered.end(i)) return;
+            }
+            seek = t;
+            pump();
+        }
+        async function pump() {
+            if (!buffer || loading || buffer.updating || signal.aborted || source.readyState === 'closed') return;
+            try {
+                if (!initialized) {
+                    source.duration = index.duration;
+                    initialized = true;
+                }
+                const ranges = buffer.buffered;
+                if (seek != null) {
+                    if (ranges.length) {
+                        buffer.remove(0, Math.max(index.duration, ranges.end(ranges.length - 1)) + 1);
+                        return;
+                    }
+                    cursor = index.seek(Math.min(seek, index.duration));
+                    seek = null;
+                }
+                if (!cursor) {
+                    if (source.readyState === 'open') source.endOfStream();
+                    return;
+                }
+                if (ranges.length && video.currentTime > ranges.start(0) + 24) {
+                    buffer.remove(0, video.currentTime - 16);
+                    return;
+                }
+                if (ranges.length && ranges.end(ranges.length - 1) >= video.currentTime + 10) return;
+                loading = true;
+                const part = await index.read(cursor);
+                loading = false;
+                if (signal.aborted) return;
+                if (seek != null) return pump();
+                cursor = part.end;
+                buffer.appendBuffer(part.bytes);
+            } catch (_) { fail(); }
+        }
+        source.addEventListener('sourceopen', async () => {
+            try {
+                index = await fragments(url, signal);
+                if (signal.aborted) return;
+                buffer = source.addSourceBuffer(index.mime);
+                buffer.addEventListener('error', fail, {signal});
+                buffer.addEventListener('updateend', pump, {signal});
+                video.addEventListener('seeking', onSeeking, {signal});
+                video.addEventListener('timeupdate', pump, {signal});
+                buffer.appendBuffer(index.init);
+            } catch (_) { fail(); }
+        }, {once: true, signal});
+        return {
+            url: objectUrl, fail,
+            destroy() {
+                controller.abort();
+                URL.revokeObjectURL(objectUrl);
+            }
+        };
+    }
+
+    return {create, fragments, stream};
 })();
 
 ;
@@ -1384,7 +1595,7 @@ var EmbyOriginalClip = (function () {
     var DIAGNOSTIC_RETRY_MS = 5000;
     var DIAGNOSTIC_MAX_QUEUE = 1000;
     var PENDING_PREFIX = 'embyMultiWindow.pending.';
-    var DEFAULT_MEDIA_CACHE_LIMIT_MB = web ? 128 : 4096;
+    var DEFAULT_MEDIA_CACHE_LIMIT_MB = web ? 512 : 4096;
     var MIN_MEDIA_CACHE_LIMIT_MB = web ? 32 : 256;
     var MAX_MEDIA_CACHE_LIMIT_MB = 16384;
     var MEDIA_CACHE_LIMIT_VERSION = 2;
@@ -1835,8 +2046,7 @@ var EmbyOriginalClip = (function () {
                 bufferSettings.backBufferLength;
             hlsConfig.maxBufferSize = bufferSettings.maxBufferSize;
         } else {
-            // Bound read-ahead for ordinary multi-pane HLS, including the
-            // foreground session during prefetch. Keep the back buffer for
+            // Bound read-ahead for ordinary multi-pane HLS. Keep the back buffer for
             // online loops so short repeats don't seek back to the server.
             hlsConfig.maxBufferLength = 15;
             hlsConfig.maxMaxBufferLength = 30;
@@ -2306,6 +2516,7 @@ var EmbyOriginalClip = (function () {
     // Local MP4 time starts at the preceding keyframe. Keep UI, loop
     // boundaries, server progress and handoff on the original timeline.
     function sourceTime(slot, localTime) {
+        if (slot.preparingClipAt != null) return slot.preparingClipAt / 1000;
         return (Number.isFinite(localTime) ? localTime : slot.video.currentTime || 0) +
             (slot.originalClip ? slot.originalClip.offset : 0);
     }
@@ -2349,6 +2560,14 @@ var EmbyOriginalClip = (function () {
         if (web) {
             revealControls();
             window.dispatchEvent(new Event('multiwindowchange'));
+        } else {
+            // Share occupancy, never the playback URLs or authentication data.
+            var panes = Array.from(slots.values(), function (slot) {
+                return {requestId: slot.id, itemId: String(slot.item.Id), origin: new URL(slot.endpoints.reportStart, location.href).origin};
+            });
+            playerWindowIdPromise.then(function (id) {
+                return chrome.storage.session.set({['embyMultiWindow.panes.' + id]: panes});
+            }).catch(function () {});
         }
     }
 
@@ -2451,7 +2670,11 @@ var EmbyOriginalClip = (function () {
         showToast('已调整画面顺序');
     }
 
-    function destroyHls(slot) {
+    function destroyLoaders(slot) {
+        if (slot.rangePlayer) {
+            slot.rangePlayer.destroy();
+            slot.rangePlayer = null;
+        }
         if (slot.cancelHlsAttach) {
             slot.cancelHlsAttach();
             slot.cancelHlsAttach = null;
@@ -2475,7 +2698,7 @@ var EmbyOriginalClip = (function () {
         cancelSegmentBoundaryMonitor(slot);
         cancelLoopSeek(slot);
         cancelClipCache(slot, false);
-        destroyHls(slot);
+        destroyLoaders(slot);
         releaseMediaCache(slot);
         try {
             slot.video.pause();
@@ -2501,17 +2724,23 @@ var EmbyOriginalClip = (function () {
                     (web && slot.video.canPlayType('application/x-mpegURL'))));
     }
 
+    function labelNetworkPlayback(slot) {
+        if (!slot.activeSegment) return;
+        if (settings.mediaCacheMode === 'off') setSegmentCacheLabel(slot, '在线', '正在在线循环');
+        else setSegmentCacheLabel(slot, '在线单次', '当前一遍播放结束后暂停，避免重复读取服务器');
+    }
+
     function detachStream(slot, preserveClipCache) {
         if (!preserveClipCache) {
             cancelClipCache(slot, false);
             slot.forceClipCache = false;
-            if (slot.activeSegment) setSegmentCacheLabel(slot, '在线', '正在在线循环');
+            labelNetworkPlayback(slot);
         }
         clearTimeout(slot.videoDecodeTimer);
         clearTimeout(slot.waitingTimer);
         clearTimeout(slot.statusHideTimer);
         cancelLoopSeek(slot);
-        destroyHls(slot);
+        destroyLoaders(slot);
         if (!preserveClipCache) {
             releaseMediaCache(slot);
         }
@@ -2530,13 +2759,14 @@ var EmbyOriginalClip = (function () {
         startPositionMs,
         preserveClipCache
     ) {
-        if (!targetStream || slot.stopped || streamMatches(slot.stream, targetStream)) {
+        if (!targetStream || slot.stopped || (slot.preparingClipAt == null && streamMatches(slot.stream, targetStream))) {
             return Promise.resolve(false);
         }
         var resumeMs = Number.isFinite(Number(startPositionMs)) ?
             Math.max(0, Number(startPositionMs)) :
             Math.max(0, sourceTime(slot) * 1000);
         var previousStream = slot.stream;
+        slot.preparingClipAt = null;
         slot.switchingStream = true;
         slot.fallbackStarted = !!automaticFallback;
         slot.status.hidden = false;
@@ -2870,18 +3100,6 @@ var EmbyOriginalClip = (function () {
     function restoreOnlinePlayback(slot, reason, positionMs) {
         var resumeMs = Number.isFinite(positionMs) ? positionMs :
             Math.max(0, sourceTime(slot) * 1000);
-        // Cancelling a background prefetch leaves the visible online stream
-        // intact. Do not start another transcode or lose its buffered data.
-        if (slot.clipCacheLoading && !localClip(slot) && !slot.video.error &&
-            slot.playbackPhase !== 'hls-fatal' && slot.playbackPhase !== 'network-stalled') {
-            cancelClipCache(slot, false);
-            releaseMediaCache(slot);
-            slot.forceClipCache = false;
-            setSegmentCacheLabel(slot, '在线', '已取消后台缓存');
-            showTransientPlaybackStatus(slot, 'online', '已取消缓存，继续在线播放');
-            if (Number.isFinite(positionMs)) seekExact(slot.video, positionMs);
-            return Promise.resolve(false);
-        }
         var target = !slot.directPlaybackFailed && slot.directStream ||
             createClipCacheStream(slot, {start: resumeMs / 1000});
         if (!target) {
@@ -2890,8 +3108,8 @@ var EmbyOriginalClip = (function () {
         slot.forceClipCache = false;
         cancelClipCache(slot, false);
         releaseMediaCache(slot);
-        setSegmentCacheLabel(slot, '在线', '已切换到在线播放');
-        if (Number.isFinite(positionMs) && streamMatches(slot.stream, target)) {
+        labelNetworkPlayback(slot);
+        if (slot.preparingClipAt == null && Number.isFinite(positionMs) && streamMatches(slot.stream, target)) {
             seekExact(slot.video, positionMs);
         }
         return switchSlotStream(slot, target, reason, false, resumeMs);
@@ -3410,13 +3628,13 @@ var EmbyOriginalClip = (function () {
                     speedText += ' · 剩约 ' + Math.ceil((totalSeconds - mediaSeconds) / rate) + ' 秒';
                 }
             }
-            slot.status.textContent = '边播边缓存 ' + completed + '/' +
+            slot.status.textContent = '缓存分片 ' + completed + '/' +
                 plan.length + ' · ' + formatBytes(cachedBytes) +
                 ' · ' + speedText;
             setSegmentCacheLabel(
                 slot,
                 '缓存 ' + completed + '/' + plan.length,
-                '正在边播边缓存：' + formatBytes(cachedBytes) +
+                '已缓存 ' + formatBytes(cachedBytes) +
                     '，平均 ' + speedText
             );
         }
@@ -3561,9 +3779,20 @@ var EmbyOriginalClip = (function () {
         });
     }
 
-    function restartSegmentLoop(slot) {
-        if (slot.originalClip && slot.clipCacheLoading) return;
+    function restartSegmentLoop(slot, boundaryMs) {
         if (!slot.activeSegment || slot.loopSeeking || slot.userPaused || slot.switchingStream || slot.stopped) {
+            return;
+        }
+        if (slot.clipCacheLoading || slot.preparingClipAt != null) return;
+        // The rendered frame may lead video.currentTime. Use the same clock
+        // that triggered the boundary so an uncached clip never seeks back.
+        if (settings.mediaCacheMode !== 'off' && !localClip(slot) &&
+            (slot.video.ended || boundaryMs >= slot.activeSegment.endMs)) {
+            slot.userPaused = true;
+            slot.loopHeld = true;
+            slot.video.pause();
+            setSegmentCacheLabel(slot, '未缓存', '已暂停重复读取，请提高缓存上限或选择在线循环');
+            setPlaybackStatus(slot, 'cache-failed', '片段未能缓存，已暂停循环。可提高缓存上限或手动开启在线循环。');
             return;
         }
         diagnosticLog('loop-seek-start', {
@@ -3617,7 +3846,7 @@ var EmbyOriginalClip = (function () {
                 var currentMs = sourceTime(slot, mediaTime) * 1000;
                 if (currentMs < slot.activeSegment.startMs - 500 ||
                     currentMs >= slot.activeSegment.endMs) {
-                    restartSegmentLoop(slot);
+                    restartSegmentLoop(slot, currentMs);
                 }
             }
             slot.segmentFrameCallbackId =
@@ -3759,20 +3988,17 @@ var EmbyOriginalClip = (function () {
             if (!current()) return true;
             diagnosticLog('original-clip-unavailable', {reason: error.message}, 'warn');
             if (slot.originalClip) {
-                // Restore direct playback before starting any secondary cache.
+                // Do not reopen the original before trying an HLS copy.
                 slot.originalClipFailed = true;
-                var restoring = restoreOnlinePlayback(slot, '无法播放原片缓存，正在恢复在线循环…', segment.startMs);
-                var restoringGeneration = slot.clipCacheGeneration;
-                await restoring;
-                if (slot.activeSegment === segment && !slot.stopped && settings.mediaCacheMode !== 'off' &&
-                    slot.clipCacheGeneration === restoringGeneration && canCacheHls() && slot.cacheStreamTemplate) {
-                    await cacheActiveSegment(slot);
-                }
-                return true;
+                slot.preparingClipAt = segment.startMs;
+                detachStream(slot, true);
+                releaseMediaCache(slot);
+                return false;
             }
             if (error instanceof RangeError && /超过单画面/.test(error.message)) {
-                setSegmentCacheLabel(slot, '在线', '原片超过单画面缓存上限');
-                showTransientPlaybackStatus(slot, 'online', '原片超过缓存上限，保留原画质在线循环');
+                await restoreOnlinePlayback(slot, '片段超过缓存上限，正在恢复播放…', segment.startMs);
+                setSegmentCacheLabel(slot, '在线单次', '原片超过单画面缓存上限');
+                showTransientPlaybackStatus(slot, 'online', '片段超过缓存上限，本次播放结束后暂停');
                 return true;
             }
             return false;
@@ -3808,53 +4034,35 @@ var EmbyOriginalClip = (function () {
             state: diagnosticSlotState(slot)
         });
         var cacheTemplate = slot.cacheStreamTemplate || slot.cacheStream;
-        var wasOffline = !!localClip(slot);
+        var levelDetails = currentLevelDetails(slot);
         cancelClipCache(slot, false);
         releaseMediaCache(slot);
         slot.forceClipCache = false;
-        var direct = slot.directStream && !slot.directPlaybackFailed && slot.directStream;
-        if (wasOffline || slot.restartHls || (direct && !streamMatches(slot.stream, direct))) {
-            try {
-                // A frozen playlist's session no longer exists on Emby.
-                // Detach it before seeking outside the cached interval.
-                var restoring = switchSlotStream(
-                    slot,
-                    direct || createClipCacheStream(slot, {start: segment.startMs / 1000}),
-                    '正在恢复在线播放并后台缓存片段…',
-                    false,
-                    segment.startMs
-                );
-                var restoringGeneration = slot.clipCacheGeneration;
-                await restoring;
-            } catch (error) {
-                if (slot.activeSegment !== segment || slot.stopped) return;
-                showToast(error.message || '无法恢复在线播放。', 5200);
-                return;
-            }
-            if (slot.activeSegment !== segment || slot.stopped || settings.mediaCacheMode === 'off' ||
-                slot.clipCacheGeneration !== restoringGeneration) {
-                return;
-            }
-        } else {
-            seekExact(slot.video, segment.startMs);
-            slot.video.play().catch(function () {});
+        // Stop the old consumer before either cache path starts. A parallel
+        // online seek would read the same section again and may start a
+        // second transcode. Retain the target for progress and cancellation.
+        slot.preparingClipAt = segment.startMs;
+        detachStream(slot, true);
+        stopActiveEncoding(slot, slot.stream).catch(function () {});
+        if (canCacheOriginal(slot)) {
+            if (await cacheOriginal(slot, segment)) return;
+            if (slot.stopped || slot.activeSegment !== segment || settings.mediaCacheMode === 'off') return;
         }
-        if (canCacheOriginal(slot) && await cacheOriginal(slot, segment)) return;
         if (!isHlsStream(cacheTemplate) || !canCacheHls()) {
-            setSegmentCacheLabel(slot, '在线', '当前媒体不支持片段缓存');
-            showTransientPlaybackStatus(slot, 'online', '无法使用本地片段，继续在线循环');
+            await restoreOnlinePlayback(slot, '无法缓存，正在恢复在线播放…', segment.startMs);
+            if (slot.stopped || slot.activeSegment !== segment || settings.mediaCacheMode === 'off') return;
+            setSegmentCacheLabel(slot, '在线单次', '当前媒体不支持片段缓存');
+            showTransientPlaybackStatus(slot, 'online', '无法缓存片段，本次播放结束后暂停');
             return;
         }
         cacheTemplate.isHls = true;
-        // Keep the visible pane on its current online stream. The cache uses a
-        // separate HLS PlaySessionId and starts before the guard window, so
-        // Emby only sees one forward-moving consumer for that transcode.
+        // A fresh session starts before the guard window and only moves forward.
         var aligned = /[?&]AllowVideoStreamCopy=false(?:&|$)/i.test(cacheTemplate.url) &&
             /[?&]VideoCodec=h264(?:&|$)/i.test(cacheTemplate.url);
-        var sessionWindow = clipCacheWindow(slot, segment, currentLevelDetails(slot), aligned);
+        var sessionWindow = clipCacheWindow(slot, segment, levelDetails, aligned);
         var cacheStream = createClipCacheStream(slot, sessionWindow);
         if (!cacheStream) {
-            showToast('无法创建独立的片段缓存会话。', 4800);
+            await restoreOnlinePlayback(slot, '无法创建缓存会话，正在恢复在线播放…', segment.startMs);
             return;
         }
         slot.clipCacheStream = cacheStream;
@@ -3868,12 +4076,12 @@ var EmbyOriginalClip = (function () {
         setPlaybackStatus(
             slot,
             'clip-cache',
-            '当前在线播放 · 正在建立独立缓存会话…'
+            '正在建立片段缓存会话…'
         );
         setSegmentCacheLabel(
             slot,
-            '边播边缓存',
-            '当前继续在线播放，后台使用独立会话顺序缓存'
+            '缓存中',
+            '正在顺序缓存 HLS 分片，就绪后从内存播放'
         );
         var cacheStage = '建立独立 HLS 缓存会话';
         try {
@@ -3932,7 +4140,7 @@ var EmbyOriginalClip = (function () {
             if (!playbackFragment) {
                 throw new Error('HLS 清单中没有覆盖片段起点的分片');
             }
-            slot.status.textContent = '当前在线播放 · 正在从保护区起点顺序缓存';
+            slot.status.textContent = '正在从保护区起点顺序缓存';
             cacheStage = '下载 HLS 分片';
             var prefetchResult = await prefetchClipFragments(
                 slot,
@@ -3971,6 +4179,7 @@ var EmbyOriginalClip = (function () {
             slot.forceClipCache = true;
             slot.mediaCacheEnabled = true;
             if (typeof slot.clipCacheActivationProvider === 'function') {
+                slot.preparingClipAt = null;
                 await slot.clipCacheActivationProvider(cacheStream, segment);
             } else {
                 await switchSlotStream(
@@ -4053,10 +4262,10 @@ var EmbyOriginalClip = (function () {
                 stopActiveEncoding(slot, cacheStream).catch(function () {});
             }
             slot.clipCacheStream = null;
-            if (streamMatches(slot.stream, cacheStream) && !slot.stopped) {
+            if ((slot.preparingClipAt != null || streamMatches(slot.stream, cacheStream)) && !slot.stopped) {
                 await restoreOnlinePlayback(slot, '内存缓存失败 · 正在恢复在线播放…',
                     segment.startMs).catch(function () {});
-                if (slot.activeSegment !== segment || slot.stopped) return;
+                if (slot.activeSegment !== segment || slot.stopped || settings.mediaCacheMode === 'off') return;
             } else {
                 releaseMediaCache(slot);
             }
@@ -4067,11 +4276,11 @@ var EmbyOriginalClip = (function () {
             }, 'error');
             setSegmentCacheLabel(
                 slot,
-                '⚠ 在线',
+                '在线单次',
                 cacheStage + '失败：' + (error.message || error)
             );
             if (web && !slot.video.paused) {
-                showTransientPlaybackStatus(slot, 'cache-failed', '未能缓存，继续在线循环');
+                showTransientPlaybackStatus(slot, 'cache-failed', '未能缓存，本次播放结束后暂停');
             } else {
                 setPlaybackStatus(
                     slot,
@@ -4162,6 +4371,11 @@ var EmbyOriginalClip = (function () {
     function requestUserPlayback(slot) {
         resumeFinishedSlot(slot);
         slot.userPaused = false;
+        if (slot.preparingClipAt != null) return;
+        if (slot.loopHeld && slot.activeSegment) {
+            slot.loopHeld = false;
+            seekSource(slot, slot.activeSegment.startMs);
+        }
         if (!slot.stopped && !slot.switchingStream &&
             (slot.restartHls || slot.video.error || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'network-stalled')) {
             var resumeMs = slot.activeSegment ? slot.activeSegment.startMs :
@@ -4382,7 +4596,11 @@ var EmbyOriginalClip = (function () {
             requestUserPlayback(slot);
         });
         play.addEventListener('click', function () {
-            if (video.paused) {
+            if (slot.preparingClipAt != null) {
+                slot.userPaused = !slot.userPaused;
+                play.textContent = slot.userPaused ? '▶' : '❚❚';
+                play.title = slot.userPaused ? '播放' : '暂停';
+            } else if (video.paused) {
                 requestUserPlayback(slot);
             } else {
                 slot.userPaused = true;
@@ -4395,6 +4613,7 @@ var EmbyOriginalClip = (function () {
         });
         segmentSelect.addEventListener('change', function () {
             setSegmentCacheLabel(slot, '', '');
+            slot.loopHeld = false;
             slot.activeSegment = slot.segments.find(function (segment) {
                 return segment.id === segmentSelect.value;
             }) || null;
@@ -4407,9 +4626,9 @@ var EmbyOriginalClip = (function () {
                     // Reuse the active online session, including native Safari HLS.
                     if (!slot.restartHls) seekExact(video, slot.activeSegment.startMs);
                     requestUserPlayback(slot);
-                    setSegmentCacheLabel(slot, '在线', '正在在线循环');
+                    labelNetworkPlayback(slot);
                 } else if (!enabled) {
-                    restoreOnlinePlayback(slot, '正在恢复在线循环…', slot.activeSegment.startMs)
+                    restoreOnlinePlayback(slot, '正在恢复在线播放…', slot.activeSegment.startMs)
                         .then(function () { if (!slot.userPaused) video.play().catch(function () {}); })
                         .catch(function (error) { showToast(error.message, 4800); });
                 } else {
@@ -4478,7 +4697,7 @@ var EmbyOriginalClip = (function () {
                 var currentMs = sourceTime(slot) * 1000;
                 if (currentMs < slot.activeSegment.startMs - 500 ||
                     currentMs >= slot.activeSegment.endMs) {
-                    restartSegmentLoop(slot);
+                    restartSegmentLoop(slot, currentMs);
                 }
             }
             var displayDuration = localClip(slot) ? mediaDurationSeconds(slot) : video.duration;
@@ -4559,6 +4778,7 @@ var EmbyOriginalClip = (function () {
             }, 'warn');
         });
         video.addEventListener('pause', function () {
+            if (slot.preparingClipAt != null) return;
             play.textContent = '▶';
             play.title = '播放';
             reportProgress(slot, 'pause');
@@ -4593,7 +4813,7 @@ var EmbyOriginalClip = (function () {
                 state: diagnosticSlotState(slot)
             });
             if (slot.activeSegment) {
-                restartSegmentLoop(slot);
+                restartSegmentLoop(slot, slot.activeSegment.endMs);
             } else {
                 // WebKit can report ended=true and paused=false, then silently
                 // resume when the user drags the seek slider back.
@@ -4615,10 +4835,14 @@ var EmbyOriginalClip = (function () {
             if (slot.originalClip) {
                 if (!slot.clipCacheLoading && !slot.stopped) {
                     slot.originalClipFailed = true;
-                    restoreOnlinePlayback(slot, '原片缓存解码失败，正在恢复在线循环…',
+                    restoreOnlinePlayback(slot, '原片缓存解码失败，正在恢复在线播放…',
                         slot.activeSegment && slot.activeSegment.startMs)
                         .catch(function (error) { setPlaybackStatus(slot, 'media-error', error.message); });
                 }
+                return;
+            }
+            if (slot.rangePlayer) {
+                slot.rangePlayer.fail();
                 return;
             }
             if (slot.cacheStream && slot.stream.nativeTrial &&
@@ -4803,9 +5027,26 @@ var EmbyOriginalClip = (function () {
                 Number(startPositionSeconds) : 0,
             state: diagnosticSlotState(slot)
         });
-        slot.video.src = stream.url;
         var startSeconds = Number.isFinite(Number(startPositionSeconds)) ?
             Math.max(0, Number(startPositionSeconds)) : 0;
+        // On HTTP/1.1, Chromium can hold six long-lived native requests open
+        // and starve every other tab, including the Emby API. Only extra
+        // windows need bounded reads. HTTP/2 and the first window stay native.
+        if (slot.rangePlayer) destroyLoaders(slot);
+        var ranged;
+        if (slot.extraWindow && !slot.rangeFailed && stream === slot.directStream &&
+            typeof EmbyOriginalClip !== 'undefined' && EmbyOriginalClip.stream && window.MediaSource && /Chrom(e|ium)\//.test(navigator.userAgent) &&
+            /^http\/1\./.test(performance.getEntriesByType('navigation')[0]?.nextHopProtocol || 'http/1.1') &&
+            /^(mp4|mov|m4v)$/i.test(slot.mediaSource?.Container || '')) {
+            ranged = slot.rangePlayer = EmbyOriginalClip.stream(slot.video, stream.url, startSeconds, function () {
+                if (slot.stopped || slot.rangePlayer !== ranged) return;
+                slot.rangeFailed = true;
+                var resume = slot.video.readyState ? slot.video.currentTime : startSeconds;
+                destroyLoaders(slot);
+                attachStream(slot, stream, resume);
+            });
+        }
+        slot.video.src = ranged ? ranged.url : stream.url;
         var started = false;
 
         function requestPlay() {
@@ -4838,6 +5079,7 @@ var EmbyOriginalClip = (function () {
         }
 
         function startAfterMetadata() {
+            if (ranged && slot.rangePlayer !== ranged) return;
             if (started || slot.stopped || slot.stream && !streamMatches(slot.stream, stream)) {
                 return;
             }
@@ -4931,6 +5173,8 @@ var EmbyOriginalClip = (function () {
             cacheNetworkLoads: 0,
             clipCacheBytes: 0,
             clipCacheLoading: false,
+            preparingClipAt: null,
+            loopHeld: false,
             clipCacheReady: false,
             clipCacheGeneration: 0,
             clipCacheController: null,
@@ -5092,30 +5336,39 @@ var EmbyOriginalClip = (function () {
             );
             revealControls();
         }
-        if (area === 'sync' && changes.mediaCacheMode) {
-            settings.mediaCacheMode = changes.mediaCacheMode.newValue === 'off' ?
-                'off' : 'memory';
-            if (settings.mediaCacheMode === 'off') {
-                slots.forEach(function (slot) {
-                    if (!slot.activeSegment || !localClip(slot) && !slot.clipCacheLoading) {
-                        return;
-                    }
-                    restoreOnlinePlayback(slot, '片段缓存已关闭 · 正在恢复在线播放…')
-                        .catch(function (error) { showToast(error.message, 4800); });
-                });
+        if (area === 'sync' && (changes.mediaCacheMode || changes.mediaCacheLimitMb)) {
+            var previousMode = settings.mediaCacheMode;
+            var previousLimit = settings.mediaCacheLimitMb;
+            if (changes.mediaCacheMode) {
+                settings.mediaCacheMode = changes.mediaCacheMode.newValue === 'off' ? 'off' : 'memory';
             }
-        }
-        if (area === 'sync' && changes.mediaCacheLimitMb) {
-            settings.mediaCacheLimitMb = clampMediaCacheLimit(
-                changes.mediaCacheLimitMb.newValue
-            );
+            if (changes.mediaCacheLimitMb) {
+                settings.mediaCacheLimitMb = clampMediaCacheLimit(changes.mediaCacheLimitMb.newValue);
+            }
             slots.forEach(function (slot) {
-                slot.mediaCacheLimitBytes =
-                    settings.mediaCacheLimitMb * 1024 * 1024;
+                slot.mediaCacheLimitBytes = settings.mediaCacheLimitMb * 1024 * 1024;
+                if (!slot.activeSegment || slot.stopped) return;
+                if (settings.mediaCacheMode === 'off') {
+                    if (localClip(slot) || slot.clipCacheLoading) {
+                        restoreOnlinePlayback(slot, '片段缓存已关闭 · 正在恢复在线播放…')
+                            .catch(function (error) { showToast(error.message, 4800); });
+                    } else {
+                        setSegmentCacheLabel(slot, '在线', '正在在线循环');
+                        if (slot.loopHeld) requestUserPlayback(slot);
+                    }
+                    return;
+                }
                 if ((slot.clipCacheBytes > slot.mediaCacheLimitBytes || !trimMediaCache(slot, slot.clipCacheProtectedKeys)) &&
                     (slot.clipCacheReady || slot.clipCacheLoading)) {
                     restoreOnlinePlayback(slot, '缓存超过新容量上限 · 正在恢复在线播放…')
                         .catch(function (error) { showToast(error.message, 4800); });
+                } else if (!slot.clipCacheReady && !slot.clipCacheLoading &&
+                    (previousMode === 'off' || settings.mediaCacheLimitMb > previousLimit)) {
+                    if (slot.loopHeld) {
+                        slot.loopHeld = false;
+                        slot.userPaused = false;
+                    }
+                    cacheActiveSegment(slot).catch(function (error) { showToast(error.message, 4800); });
                 }
             });
         }
@@ -5250,7 +5503,7 @@ var EmbyOriginalClip = (function () {
         controlsIdleSeconds: DEFAULT_CONTROLS_IDLE_MS / 1000,
         playerLayout: settings.playerLayout,
         defaultMuted: settings.defaultMuted,
-        mediaCacheMode: web ? 'off' : 'memory',
+        mediaCacheMode: 'memory',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB,
         mediaCacheLimitVersion: 0
     }).then(function (stored) {
@@ -5308,6 +5561,8 @@ var EmbyOriginalClip = (function () {
             canCache: canCache
         };
     } else {
+        // Drop the old window's count when the player tab was reloaded.
+        notifyPlayerChange();
         settingsReadyPromise.finally(function () { drainPending(); });
     }
 })(document.body.dataset.multiWindow === 'web', typeof chrome !== 'undefined' ? chrome : null);
@@ -5594,11 +5849,9 @@ function runOptions() {
         var hlsSupported = typeof Hls !== 'undefined' && Hls ? Hls.isSupported() :
             mse && mse.isTypeSupported && mse.isTypeSupported('video/mp4; codecs="avc1.42E01E"');
         if (!originalSupported && !hlsSupported) {
-            mediaCacheMode.value = 'off';
-            mediaCacheMode.disabled = true;
-            document.getElementById('cacheNote').textContent = '当前浏览器无法缓存原片或 HLS 分片，仍可在线循环。';
+            document.getElementById('cacheNote').textContent = '当前浏览器无法缓存片段。若需要在线循环，请手动关闭缓存。';
         } else if (!hlsSupported) {
-            document.getElementById('cacheNote').textContent = '当前浏览器可在本机缓存兼容的 MP4 原片片段，其他视频会在线循环。';
+            document.getElementById('cacheNote').textContent = '当前浏览器只支持缓存兼容的 MP4 原片片段。未缓存成功时只播放一遍。';
         } else if (!originalSupported) {
             document.getElementById('cacheNote').textContent = '当前浏览器仅支持 HLS 片段缓存，需要 Emby 转码权限。';
         }
@@ -5617,7 +5870,7 @@ function runEntry() {
     }
     window.__embyMultiWindowLoaded = true;
 
-    var VERSION = '0.8.1';
+    var VERSION = '0.8.2';
     var READY_RETRY_MS = 700;
     var MODULE_ROOT = './modules/';
     var SEGMENT_STORAGE_KEY = 'embySegmentLoop.v1';
@@ -6116,7 +6369,7 @@ function runEntry() {
         var preparedWindow = null;
         try {
             preparedWindow = window.__embyMultiWindowPrepareWindow ?
-                window.__embyMultiWindowPrepareWindow(!!openInNewWindow) : null;
+                window.__embyMultiWindowPrepareWindow(!!openInNewWindow, contextOrReader?.item?.Id) : null;
         } catch (error) {
             showToast(error.message || '无法打开多画面窗口。', 4800);
             return;
@@ -6198,7 +6451,7 @@ function runEntry() {
             button = document.createElement('button');
             button.type = 'button';
             button.className = 'emby-multiwindow-detail-button raised detailButton';
-            button.title = '直接加入多画面窗口；按住 Shift 点击可新建窗口';
+            button.title = '满四路自动新建窗口，按住 Shift 可随时新建';
             button.innerHTML = '<span class="emby-multiwindow-icon">▦</span>' +
                 '<span>加入更多画面</span>';
             button.addEventListener('click', function (event) {
@@ -6304,7 +6557,7 @@ function runEntry() {
         launcher.id = 'emby-multiwindow-launcher';
         launcher.type = 'button';
         launcher.hidden = true;
-        launcher.title = '加入多画面窗口；按住 Shift 点击可新建窗口';
+        launcher.title = '满四路自动新建窗口，按住 Shift 可随时新建';
         launcher.innerHTML = '<span class="emby-multiwindow-icon">▦</span>' +
             '<span>加入多画面</span>';
         launcher.addEventListener('click', function (event) {
@@ -6369,6 +6622,8 @@ const joinTimeoutMs = 25000;
 const requestKey = id => namespace + 'request.embyMultiWindow.pending.' + id;
 let workerUrl = null;
 let entryActivated = false;
+let panes = [];
+const extraWindow = mode === 'player' && !!getStored('window.' + playerId, null)?.extraWindow;
 
 function getStored(key, fallback) { return GM_getValue(namespace + key, fallback); }
 function setStored(key, value) { GM_setValue(namespace + key, value); }
@@ -6407,9 +6662,26 @@ function playerAvailable(id) {
     return !!entry && ((popup && !entry.opening) || Date.now() - entry.seen < 15000);
 }
 
-function prepareWindow(newWindow, kind = 'player') {
+function needsWindow(id, itemId) {
+    const occupied = getStored('window.' + id, null)?.panes || [];
+    if (itemId != null && occupied.some(pane =>
+        pane.origin === location.origin && pane.itemId === String(itemId))) return false;
+    const requests = new Set(occupied.map(pane => pane.requestId));
+    for (const key of GM_listValues()) {
+        if (!key.startsWith(namespace + 'request.')) continue;
+        const request = GM_getValue(key);
+        if (request?.targetWindowId !== id) continue;
+        if (Date.now() - request.created <= (request.payload?.confirmJoin ? joinTimeoutMs : 120000)) {
+            requests.add(request.payload.requestId);
+        }
+    }
+    return requests.size >= 4;
+}
+
+function prepareWindow(newWindow, kind = 'player', itemId) {
     const active = getStored('activePlayer', null);
-    if (kind === 'player' && !newWindow && playerAvailable(active)) {
+    const hasPlayer = kind === 'player' && playerAvailable(active);
+    if (hasPlayer && !newWindow && !needsWindow(active, itemId)) {
         const popup = localWindows.get(active);
         if (popup) { popup.focus(); }
         else { setStored('focusSignal', {id: active, nonce: newId()}); }
@@ -6424,7 +6696,7 @@ function prepareWindow(newWindow, kind = 'player') {
     if (kind === 'player') {
         // Reserve the id before the first heartbeat, including for other tabs.
         localWindows.set(id, popup);
-        setStored('window.' + id, {seen: Date.now(), origin: location.origin, opening: true});
+        setStored('window.' + id, {seen: Date.now(), origin: location.origin, opening: true, extraWindow: hasPlayer});
         setStored('activePlayer', id);
     }
     popup.focus();
@@ -6568,6 +6840,12 @@ function storageArea(kind) {
             return defaults === null ? values : Object.assign({}, defaults, values);
         },
         async set(values) {
+            const key = 'embyMultiWindow.panes.' + playerId;
+            if (kind === 'session' && mode === 'player' && Array.isArray(values[key])) {
+                panes = values[key];
+                announcePlayer();
+                return;
+            }
             if (kind !== 'sync') { throw new Error('会话队列只由窗口通信层写入'); }
             setStored('settings', Object.assign({}, readSettings(), values));
         },
@@ -6667,10 +6945,11 @@ GM_addValueChangeListener(namespace + 'joinResult', (_, oldValue, result) => {
 });
 
 function queuePayload(payload) {
-    const id = payload.targetPlayerId || prepareWindow(!!payload.openInNewWindow);
+    const id = payload.targetPlayerId || prepareWindow(!!payload.openInNewWindow, 'player', payload.item?.Id);
     // PlaybackInfo may finish after the reserved window was closed. Returning
     // success here would incorrectly pause the original Emby video.
     if (!playerAvailable(id)) { throw new Error('多画面窗口已关闭或连接超时，请重新添加。'); }
+    payload.extraWindow = !!getStored('window.' + id, null)?.extraWindow;
     const requestId = payload.requestId;
     if (payload.confirmJoin === true) {
         if (pendingJoins.has(requestId)) return;
@@ -6694,7 +6973,7 @@ function announcePlayer() {
             if (!entry || Date.now() - entry.seen > 60000) { GM_deleteValue(key); }
         }
     }
-    setStored('window.' + playerId, {seen: Date.now(), origin: location.origin});
+    setStored('window.' + playerId, {seen: Date.now(), origin: location.origin, panes, extraWindow});
 }
 GM_addValueChangeListener(namespace + 'focusSignal', (_, oldValue, signal) => {
     if (mode === 'player' && signal && signal.id === playerId) { window.focus(); }
@@ -6768,7 +7047,7 @@ function activateEntry() {
     if (/\/MultiWindow\/index\.html$/i.test(location.pathname) ||
         typeof window.__embyMultiWindowPrepareWindow === 'function') { return; }
     entryActivated = true;
-    window.__embyMultiWindowPrepareWindow = newWindow => prepareWindow(newWindow);
+    window.__embyMultiWindowPrepareWindow = (newWindow, itemId) => prepareWindow(newWindow, 'player', itemId);
     // The server entry checks the hook at startup and listens for late activation.
     window.dispatchEvent(new window.Event('emby-multiwindow-userscript-ready'));
     window.addEventListener('message', event => {

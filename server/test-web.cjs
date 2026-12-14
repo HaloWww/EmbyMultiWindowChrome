@@ -1,4 +1,4 @@
-// Run only against a disposable Emby 4.9 test library with four numbered short
+// Run only against a disposable Emby 4.9 test library with six numbered short
 // MP4s. Playback updates this test account's history and signs it out at the end.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -196,13 +196,13 @@ async function run(engine) {
         await snap('picker');
         const settingsKey = 'multiwindow:' + new URL('../', base).pathname + ':settings';
         await page.evaluate(key => localStorage.setItem(key, JSON.stringify({
-            previewWidth: 180, clipCacheQuality: '720'
+            previewWidth: 180, clipCacheQuality: '720', mediaCacheMode: 'off', mediaCacheLimitMb: 128
         })), settingsKey);
         await page.reload();
         await film(1).tap();
         await film(2).tap();
         assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), settingsKey),
-            {previewWidth: 180}, 'Migration should remove only the obsolete cache quality setting');
+            {previewWidth: 180}, 'Migration should replace the old off default and preserve unrelated settings');
         // Compare with this server's actual HLS parameters, including any device
         // or account limits. Never record complete authenticated playback URLs.
         await page.evaluate(() => {
@@ -250,6 +250,14 @@ async function run(engine) {
         await page.tap('#newWindow');
         await page.tap('#preferences');
         assert.equal(await page.isChecked('#defaultMuted'), true);
+        const [fromOptions] = await Promise.all([context.waitForEvent('page'), page.tap('#optionsWindow')]);
+        await fromOptions.waitForSelector('.film');
+        await fromOptions.tap('#preferences');
+        assert.equal(await fromOptions.locator('#logout').innerText(), '断开连接');
+        await fromOptions.tap('#logout');
+        await fromOptions.waitForSelector('#login');
+        await fromOptions.close();
+        await page.bringToFront();
         await page.uncheck('#defaultMuted');
         assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).defaultMuted, settingsKey), false);
         assert.deepEqual(await page.locator('video').evaluateAll(v => v.map(video => video.muted)), [true, true]);
@@ -257,9 +265,26 @@ async function run(engine) {
         await page.tap('#done');
         await film(3).tap();
         await film(4).tap();
-        await film(5).tap();
+        const [extra] = await Promise.all([context.waitForEvent('page'), film(5).tap()]);
+        await extra.waitForFunction(() => document.querySelector('.tile video')?.readyState >= 2);
+        assert.match(await extra.locator('#grid').innerText(), /Studio 05/);
+        assert.equal(await extra.evaluate(() => Object.keys(sessionStorage).some(k => k.includes(':session:'))), false);
+        await page.bringToFront();
+        await film(6).tap();
+        await extra.waitForFunction(() => document.querySelectorAll('.tile').length === 2);
+        assert.equal(context.pages().length, 2);
+        assert.match(await extra.locator('#grid').innerText(), /Studio 06/);
         assert.equal(await page.locator('.film[aria-pressed=true]').count(), 4);
+        await extra.close();
+        await page.bringToFront();
         await page.tap('#watch');
+        await playing(4);
+        await controls();
+        const [manual] = await Promise.all([context.waitForEvent('page'), page.tap('#nextWindow')]);
+        await manual.waitForSelector('.film');
+        assert.equal(await manual.locator('.film[aria-pressed=true]').count(), 0);
+        await manual.close();
+        await page.bringToFront();
         await playing(4);
         await controls();
         await snap('landscape');
@@ -280,13 +305,13 @@ async function run(engine) {
         const supportsHls = await page.evaluate(() => !!window.Hls?.isSupported?.());
         assert.equal(await page.locator('#clipCacheQuality').count(), 0);
         assert.equal(await page.inputValue('#previewWidth'), '180');
-        if (cache) await page.selectOption('#cache', '128');
+        assert.equal(await page.inputValue('#cache'), '128', 'Touch devices should cache clips by default');
         await page.tap('#done');
         await page.tap('#watch');
         await playing(1);
         await controls();
-        // Only count the cache reader's requests. Native <video> also requests
-        // byte ranges, but those do not prove that the clip was cached.
+        // Count the reader separately to verify a real cache fill. Once ready,
+        // count all media GETs, including requests from native playback.
         let clip;
         function clipRange(request) {
             return clip && ['fetch', 'xhr'].includes(request.resourceType()) && request.method() === 'GET' &&
@@ -305,6 +330,9 @@ async function run(engine) {
         page.on('request', request => {
             if (!clip) return;
             const {pathname, searchParams: params} = new URL(request.url());
+            if (request.method() === 'GET' && (pathname === clip.path || /\.(m3u8|m4s|ts|mp4|aac)$/i.test(pathname))) {
+                clip.mediaReads++;
+            }
             if (/\.m3u8$/i.test(pathname)) clip.playlists++;
             if (/\/master\.m3u8$/i.test(pathname)) {
                 clip.profiles.push([params.get('MediaSourceId'), Array.from(params).filter(([key]) =>
@@ -314,23 +342,27 @@ async function run(engine) {
         });
         async function cacheClip(id) {
             const path = await page.locator('video').evaluate(v => new URL(v.currentSrc || v.src).pathname);
-            clip = {path, ranges: 0, blocked: 0, playlists: 0, segments: 0, profiles: []};
+            clip = {path, ranges: 0, blocked: 0, playlists: 0, segments: 0, profiles: [], mediaReads: 0};
             await page.selectOption('.segments select', id);
             // Some WebKit versions can loop online but cannot use HLS.js.
-            if (!cache || (forceHls && engine === 'webkit' && !supportsHls)) return;
+            if (!cache || (forceHls && engine === 'webkit' && !supportsHls)) {
+                clip.onlineOnce = true;
+                return;
+            }
             await page.waitForFunction(allowOnline => {
                 const video = document.querySelector('video');
                 const label = document.querySelector('.segments select').selectedOptions[0].textContent;
-                if (allowOnline && label.includes('在线') && video.readyState >= 2 && !video.paused) return true;
-                return video.src.startsWith('blob:') && video.videoWidth && /原片|内存/.test(label);
+                if (allowOnline && /在线|未缓存/.test(label) && video.readyState >= 2) return true;
+                return video.src.startsWith('blob:') && video.videoWidth && /✓ (原片)?内存/.test(label);
             }, engine === 'webkit' && !supportsHls, {timeout: 35000});
             const label = await page.locator('.segments select option:checked').textContent();
-            if (engine === 'webkit' && !supportsHls && label.includes('在线')) {
+            if (engine === 'webkit' && !supportsHls && /在线|未缓存/.test(label)) {
                 // Windows WebKit can play HTTP MP4 but may reject even an unmodified
                 // MP4 blob. Require a real cache attempt and a healthy online recovery.
                 assert.ok(clip.ranges > 0 && clip.playlists === 0);
                 assert.ok(await page.locator('video').evaluate(v => !v.error && v.videoWidth && v.src.startsWith('http')));
-                console.log(engine, 'MP4 blob unavailable, online loop recovered');
+                clip.onlineOnce = true;
+                console.log(engine, 'MP4 blob unavailable, checking one-pass playback');
                 return;
             }
             if (!forceHls && (engine === 'chromium' || label.includes('原片'))) {
@@ -354,6 +386,19 @@ async function run(engine) {
             console.log(engine, id, 'TS requests until ready:', clip.segments);
         }
         await cacheClip('s1');
+        if (clip.onlineOnce) {
+            await page.waitForFunction(() => document.querySelector('video').paused &&
+                document.querySelector('.segments select').selectedOptions[0].textContent.includes('未缓存'));
+            await controls();
+            await page.tap('#newWindow');
+            await page.tap('#preferences');
+            await page.selectOption('#cache', '0');
+            await page.tap('#done');
+            await page.tap('#cancel');
+            await playing(1);
+            assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).cacheChoice, settingsKey), true);
+        }
+        const atReady = clip.mediaReads;
         await page.evaluate(() => {
             const video = document.querySelector('video');
             window.wraps = 0;
@@ -365,6 +410,10 @@ async function run(engine) {
             };
         });
         await page.waitForFunction(() => window.wraps >= 2);
+        if (!clip.onlineOnce) {
+            assert.equal(clip.mediaReads, atReady, 'Cached loops must not fetch more media');
+            console.log(engine, 'two cached loops, no additional media requests');
+        }
         if (clip.original) {
             assert.equal(clip.playlists + clip.segments, 0, 'Original MP4 loop fell back to HLS');
             assert.match(await page.locator('.segments select option:checked').textContent(), /原片/);

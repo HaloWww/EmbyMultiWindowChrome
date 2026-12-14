@@ -308,5 +308,22 @@ async function checkGmMediaFetch() {
     const lan = createContext('http://192.168.8.10:8096/web/index.html');
     assert.equal(lan.sandbox.entryStarts, 1, 'The requested LAN server should be enabled by default');
     assert.equal(vm.runInContext('siteAllowed("http://192.168.8.10:8097")', lan.sandbox), false);
+    const reserve = lan.sandbox.window.__embyMultiWindowPrepareWindow;
+    const firstId = reserve(true);
+    const firstPlayer = createContext(lan.opened.at(-1).url);
+    await vm.runInContext(`chrome.storage.session.set({['embyMultiWindow.panes.' + playerId]:
+        [1, 2, 3].map(n => ({requestId: 'pane-' + n, itemId: String(n), origin: location.origin}))})`, firstPlayer.sandbox);
+    lan.send({requestId: 'pane-3', targetPlayerId: firstId, item: {Id: '3'}});
+    assert.equal(reserve(false, '4'), firstId, 'A mounted request must not also consume a queued slot');
+    lan.send({requestId: 'pane-4', targetPlayerId: firstId, item: {Id: '4'}});
+    assert.equal(reserve(false, '2'), firstId, 'Duplicates should not open a new window');
+    const secondId = reserve(false, '5');
+    assert.notEqual(secondId, firstId);
+    for (const id of ['5','6','7','8']) {
+        assert.equal(reserve(false, id), secondId);
+        lan.send({requestId: 'pane-' + id, targetPlayerId: secondId, item: {Id: id}});
+    }
+    assert.notEqual(reserve(false, '9'), secondId);
+    assert.equal(lan.opened.length, 3, 'Nine different films should use three windows');
     console.log('Userscript popup lifecycle, extension priority, settings migration, queue and join acknowledgments: OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });
