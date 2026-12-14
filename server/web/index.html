@@ -33,6 +33,14 @@
   <main id="stage">
     <div id="grid"></div>
     <div id="windowTools">
+      <label class="layout-control" id="layoutControl" hidden>
+        <span>布局</span>
+        <select id="layoutMode" aria-label="画面布局" title="画面布局">
+          <option value="auto">自动</option>
+          <option value="grid">网格</option>
+          <option value="column">单列竖排</option>
+        </select>
+      </label>
       <button id="newWindow" type="button" title="选择影片" aria-label="选择影片">＋</button>
       <button id="fullscreen" type="button" title="全屏" aria-label="全屏" aria-pressed="false">⛶</button>
     </div>
@@ -87,6 +95,8 @@
     <div class="shade" id="options" hidden>
       <section role="dialog" aria-modal="true" aria-labelledby="settingsTitle" class="panel">
         <header><h2 id="settingsTitle">播放设置</h2><button class="icon" type="button" id="done" aria-label="关闭设置"><svg><use href="#closeIcon"/></svg></button></header>
+        <label>新画面默认静音<input id="defaultMuted" type="checkbox" aria-describedby="muteNote"></label>
+        <p id="muteNote">仅影响之后加入的视频。若浏览器限制有声自动播放，轻触画面即可播放。</p>
         <label>控件隐藏延迟<select id="controlsIdleSeconds">
           <option value="1">1 秒</option><option value="2.5">2.5 秒</option><option value="5">5 秒</option><option value="10">10 秒</option><option value="30">30 秒</option>
         </select></label>

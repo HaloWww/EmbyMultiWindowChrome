@@ -2,7 +2,7 @@
     'use strict';
 
     if (window.EmbyPortraitFit && typeof window.EmbyPortraitFit.attach === 'function') {
-        if (window.EmbyPortraitFit.version === '2.2.1') {
+        if (window.EmbyPortraitFit.version === '2.2.2') {
             window.EmbyPortraitFit.attach(document);
             return;
         }
@@ -253,6 +253,7 @@
             controller.open = !controller.open;
             if (!controller.open) { controller.editing = false; finishDrag(controller); }
             update(controller);
+            if (controller.open) controller.ui.panel.scrollTop = 0;
         }, cleanup);
         toggle.className = 'embyPortraitFitToggle';
         toggle.title = '画面缩放';
@@ -317,16 +318,11 @@
         var full = doc.fullscreenElement || doc.webkitFullscreenElement;
         var tile = controller.video.closest('.tile');
         var stage = tile && tile.closest('#stage');
-        if (stage && controller.localView) {
-            // Keep the panel outside the clipped tile, including in fullscreen.
-            if (ui.root.parentNode !== stage) stage.appendChild(ui.root);
-            var narrow = rect.width <= 320;
-            ui.root.classList.toggle('is-open', controller.open);
+        if (stage) {
+            // The tile owns both controls. Only the video inside it is scaled.
+            // This also keeps an open panel with its video when tiles move.
+            if (ui.root.parentNode !== tile) tile.appendChild(ui.root);
             ui.root.classList.toggle('is-editing', controller.editing);
-            ui.root.classList.toggle('is-lower', rect.top + rect.height / 2 > stage.clientHeight / 2);
-            ui.root.classList.toggle('is-right', rect.left + rect.width / 2 > stage.clientWidth / 2);
-            ui.root.style.left = (narrow ? rect.right - 44 : rect.left + 39) + 'px';
-            ui.root.style.top = (rect.top + (narrow ? 42 : 4)) + 'px';
             ui.toggle.setAttribute('aria-label', '画面缩放 · ' + tile.getAttribute('aria-label'));
             hidden(ui.root, !controller.visible || (stage.classList.contains('controls-hidden') && !controller.open) ||
                 full === controller.video);
@@ -839,7 +835,7 @@
     }
 
     window.EmbyPortraitFit = {
-        version: '2.2.1', attach: attach, detach: detach, geometry: geometry,
+        version: '2.2.2', attach: attach, detach: detach, geometry: geometry,
         set: function (video, values) {
             attach(video.ownerDocument);
             var controller = controllers.get(video);

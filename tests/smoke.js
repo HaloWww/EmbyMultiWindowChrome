@@ -1138,6 +1138,11 @@ const {chromium} = require('playwright');
                 if ('clipCacheQuality' in settings || (!extensionId && settings.previewWidth !== 280)) {
                     failures.push('options.html: obsolete quality setting migration failed');
                 }
+                for (const value of [true, false]) {
+                    await page.locator('#defaultMuted').setChecked(value);
+                    await page.waitForFunction(async expected =>
+                        (await chrome.storage.sync.get({defaultMuted: null})).defaultMuted === expected, value);
+                }
                 await page.selectOption('#mediaCacheMode', 'off');
                 if (!await page.isDisabled('#mediaCacheLimitMb')) failures.push('options.html: cache limit enabled without cache');
                 await page.selectOption('#mediaCacheMode', 'memory');

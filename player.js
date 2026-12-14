@@ -321,7 +321,8 @@
     var settings = {
         previewWidth: 280,
         controlsIdleMs: DEFAULT_CONTROLS_IDLE_MS,
-        playerLayout: 'grid',
+        playerLayout: 'auto',
+        defaultMuted: touchPlayer,
         mediaCacheMode: 'memory',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB
     };
@@ -955,36 +956,27 @@
         return slot.originalClip || slot.clipOfflinePlaylist;
     }
 
+    function layoutPreference(value) {
+        return value === 'grid' || value === 'column' ? value : 'auto';
+    }
+
+    function currentLayout() {
+        // Keep the preference separate from the orientation of this window.
+        return settings.playerLayout === 'auto' ?
+            (window.innerHeight > window.innerWidth ? 'column' : 'grid') : settings.playerLayout;
+    }
+
     function updateGrid() {
         var count = slots.size;
+        var layout = currentLayout();
         empty.hidden = count > 0;
         if (layoutControl && layoutMode) {
             layoutControl.hidden = count < 2;
             layoutMode.value = settings.playerLayout;
             stage.classList.toggle('has-layout-control', count >= 2);
-            grid.setAttribute('data-layout', settings.playerLayout);
         }
-        var columns = settings.playerLayout === 'column' || count <= 1 ? 1 : 2;
-        if (web && count > 1 && window.innerHeight > window.innerWidth) {
-            // A tall phone can fit four landscape videos in a single column.
-            // Compare the visible area after object-fit:contain, keeping enough
-            // space for the per-tile controls on short screens.
-            var width = grid.clientWidth || window.innerWidth;
-            var height = grid.clientHeight || window.innerHeight;
-            function visibleArea(cols) {
-                var cellWidth = width / cols;
-                var cellHeight = height / Math.ceil(count / cols);
-                var total = 0;
-                slots.forEach(function (slot) {
-                    var ratio = slot.video.videoWidth / slot.video.videoHeight ||
-                        slot.item.Width / slot.item.Height || 16 / 9;
-                    total += Math.min(cellWidth, cellHeight * ratio) * Math.min(cellHeight, cellWidth / ratio);
-                });
-                return total;
-            }
-            if (height / count >= 157 && visibleArea(1) >= visibleArea(2)) { columns = 1; }
-        }
-        if (web) { grid.dataset.columns = String(columns); }
+        grid.setAttribute('data-layout', layout);
+        var columns = layout === 'column' || count <= 1 ? 1 : 2;
         var rows = Math.max(1, Math.ceil(count / columns));
         grid.style.gridTemplateColumns = 'repeat(' + columns + ', minmax(0, 1fr))';
         grid.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
@@ -1060,6 +1052,10 @@
             var target = element && element.closest('#grid > .tile');
             if (target !== dragState.target) { markDropTarget(target); }
         });
+        // A native fling after sorting can swallow the next tap on a zoom button.
+        handle.addEventListener('touchmove', function (event) {
+            if (dragState && dragState.tile === tile && event.cancelable) event.preventDefault();
+        }, {passive: false});
         handle.addEventListener('pointerup', function (event) {
             if (dragState && event.pointerId === dragState.pointerId) { commitDragState(); }
         });
@@ -2831,13 +2827,15 @@
         }
     }
 
-    function addTouchAudioControls(video, volume, slider) {
-        // iOS can leave volume fixed at 1, while muted is still user-controllable.
-        try {
-            video.volume = 0.5;
-            volume.hidden = video.volume !== 0.5;
-            video.volume = 1;
-        } catch (error) { volume.hidden = true; }
+    function addAudioControls(video, volume, slider) {
+        if (touchPlayer) {
+            // iOS can leave volume fixed at 1, while muted is still user-controllable.
+            try {
+                video.volume = 0.5;
+                volume.hidden = video.volume !== 0.5;
+                video.volume = 1;
+            } catch (error) { volume.hidden = true; }
+        }
         var mute = document.createElement('button');
         mute.type = 'button';
         mute.className = 'mute';
@@ -2861,7 +2859,7 @@
             mute.setAttribute('aria-pressed', String(video.muted));
             path.setAttribute('d', 'M11 4 5 9H2V15H5L11 20Z ' +
                 (video.muted ? 'M16 9l6 6M22 9l-6 6' : 'M15 8q4 4 0 8M18 5q7 7 0 14'));
-            slider.value = String(video.volume);
+            slider.value = String(!touchPlayer && video.muted ? 0 : video.volume);
         }
         mute.addEventListener('click', function () {
             if (video.muted && !volume.hidden && video.volume === 0) { video.volume = 1; }
@@ -2883,8 +2881,8 @@
         // attachStream requests play after the initial seek. Native autoplay
         // could fire earlier, including during a paused switch to cached HLS.
         video.autoplay = false;
-        if (touchPlayer) { video.defaultMuted = true; }
-        video.muted = true;
+        video.defaultMuted = settings.defaultMuted;
+        video.muted = settings.defaultMuted;
         video.playsInline = true;
         video.preload = 'auto';
         var title = document.createElement('div');
@@ -2943,23 +2941,19 @@
         play.textContent = '▶';
         var volume = document.createElement('label');
         volume.className = 'volume';
-        var volumeIcon = document.createElement('span');
-        volumeIcon.textContent = '🔊';
         var volumeSlider = document.createElement('input');
         volumeSlider.type = 'range';
         volumeSlider.min = '0';
         volumeSlider.max = '1';
         volumeSlider.step = '0.01';
-        volumeSlider.value = '1';
         volumeSlider.setAttribute('aria-label', '音量');
-        volume.append(volumeIcon, volumeSlider);
+        volume.append(volumeSlider);
         var time = document.createElement('div');
         time.className = 'time';
         time.textContent = '0:00';
         transport.append(play, volume, time);
+        addAudioControls(video, volume, volumeSlider);
         if (touchPlayer) {
-            volumeIcon.remove();
-            addTouchAudioControls(video, volume, volumeSlider);
             bindTouchSort(dragHandle, tile);
         }
 
@@ -3109,7 +3103,6 @@
             preview.hidden = true;
         });
         video.addEventListener('loadedmetadata', function () {
-            if (web) { updateGrid(); }
             diagnosticLog('video-loadedmetadata', {
                 state: diagnosticSlotState(slot)
             });
@@ -3143,9 +3136,6 @@
             play.title = '暂停';
             reportStart(slot);
             scheduleNativeDecodeCheck(slot);
-            if (!touchPlayer && video.muted && video.volume > 0) {
-                video.muted = false;
-            }
             diagnosticLog('video-playing', {
                 state: diagnosticSlotState(slot)
             });
@@ -3234,7 +3224,6 @@
             });
         });
         video.addEventListener('volumechange', function () {
-            if (!touchPlayer) { volumeSlider.value = String(video.muted ? 0 : video.volume); }
             reportProgress(slot, 'volumechange');
         });
         video.addEventListener('ended', function () {
@@ -3722,6 +3711,11 @@
     }
     if (!web) { chrome.runtime.onMessage.addListener(onQueueUpdated); }
     chrome.storage.onChanged.addListener(function (changes, area) {
+        if (area === 'sync' && changes.defaultMuted) {
+            // A new default must never change sound on a running pane.
+            var muted = changes.defaultMuted.newValue;
+            settings.defaultMuted = typeof muted === 'boolean' ? muted : touchPlayer;
+        }
         if (area === 'sync' && changes.previewWidth) {
             settings.previewWidth = Math.max(180,
                 Math.min(520, Number(changes.previewWidth.newValue) || 280));
@@ -3793,7 +3787,7 @@
         else hideControls();
     });
     if (layoutMode) layoutMode.addEventListener('change', function () {
-        settings.playerLayout = layoutMode.value === 'column' ? 'column' : 'grid';
+        settings.playerLayout = layoutPreference(layoutMode.value);
         updateGrid();
         revealControls();
         // Save a default for future windows. Other open player windows keep
@@ -3819,6 +3813,7 @@
     fullscreenButton.hidden = !(document.fullscreenEnabled || document.webkitFullscreenEnabled);
     fullscreenButton.addEventListener('click', toggleFullscreen);
     function syncFullscreen() {
+        updateGrid();
         var active = !!(document.fullscreenElement || document.webkitFullscreenElement);
         fullscreenButton.textContent = active ? '⤢' : '⛶';
         fullscreenButton.title = active ? '退出全屏（Esc / F）' : '全屏（F / 双击画面）';
@@ -3891,7 +3886,8 @@
     settingsReadyPromise = chrome.storage.sync.get({
         previewWidth: 280,
         controlsIdleSeconds: DEFAULT_CONTROLS_IDLE_MS / 1000,
-        playerLayout: 'grid',
+        playerLayout: settings.playerLayout,
+        defaultMuted: settings.defaultMuted,
         mediaCacheMode: web ? 'off' : 'memory',
         mediaCacheLimitMb: DEFAULT_MEDIA_CACHE_LIMIT_MB,
         mediaCacheLimitVersion: 0
@@ -3919,7 +3915,8 @@
         settings.controlsIdleMs = clampControlsIdleMs(
             stored.controlsIdleSeconds
         );
-        settings.playerLayout = stored.playerLayout === 'column' ? 'column' : 'grid';
+        settings.playerLayout = layoutPreference(stored.playerLayout);
+        settings.defaultMuted = typeof stored.defaultMuted === 'boolean' ? stored.defaultMuted : touchPlayer;
         updateGrid();
         settings.mediaCacheMode = stored.mediaCacheMode === 'off' ?
             'off' : 'memory';
@@ -3928,8 +3925,10 @@
     });
     updateGrid();
     revealControls();
+    window.addEventListener('resize', function () {
+        if (grid.dataset.layout !== currentLayout()) { updateGrid(); }
+    });
     if (web) {
-        window.addEventListener('resize', updateGrid);
         window.EmbyMultiWindowPlayer = {
             add: async function (payload) {
                 await settingsReadyPromise;

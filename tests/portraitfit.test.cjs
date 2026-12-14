@@ -504,7 +504,7 @@ test('loading version 2.2 replaces the previous API once; loading the same versi
     const context = vm.createContext({ window: win, document: doc, console, WeakMap, JSON, isFinite });
     const source = fs.readFileSync(path.join(__dirname, '../portraitfit.js'), 'utf8');
     vm.runInContext(source, context);
-    assert.equal(removed, 1); assert.equal(oldAttach, 0); assert.equal(win.EmbyPortraitFit.version, '2.2.1');
+    assert.equal(removed, 1); assert.equal(oldAttach, 0); assert.equal(win.EmbyPortraitFit.version, '2.2.2');
     const count = pair.video.listenerCount() + doc.listenerCount();
     vm.runInContext(source, context);
     assert.equal(pair.video.listenerCount() + doc.listenerCount(), count);

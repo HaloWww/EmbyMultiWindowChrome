@@ -147,6 +147,7 @@ select option { background: #1b222b; }
 .panel header { padding-top: 0; }
 .panel h2 { font-size: 20px; }
 .panel select { min-width: 0; text-align: right; color: var(--accent); }
+#defaultMuted { width: 21px; height: 21px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .panel select:disabled { opacity: .5; cursor: default; }
 .panel p { color: var(--muted); font-size: 13px; }
 .panel a { display: inline-block; margin: 20px 0; text-decoration: none; color: var(--accent); }
@@ -194,8 +195,7 @@ select option { background: #1b222b; }
     #results { grid-template-columns: repeat(auto-fill, minmax(150px,1fr)); }
 }
 
-/* The grid stays edge to edge. Reserve a narrow strip for global actions only
-   while the controls are visible, so they don't cover individual titles. */
+/* A single video uses the full screen. Multiple videos share a toolbar row. */
 #empty { width: 100%; height: 100%; color: var(--accent); }
 #empty svg { width: 44px; height: 44px; }
 #windowTools {
@@ -205,6 +205,7 @@ select option { background: #1b222b; }
 #windowTools button { width: 38px; height: 38px; font-size: 21px; }
 #stage { background: black; }
 #grid { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.touch-player.has-layout-control #grid { padding-top: calc(46px + env(safe-area-inset-top)); }
 #stage:has(#fullscreen[hidden]) { --toolbar-width: 48px; }
-:where([data-columns="1"]) > .tile:first-child .title, :where([data-columns="2"]) > .tile:nth-child(2) .title { padding-right: calc(47px + var(--toolbar-width, 92px)); }
-:where([data-columns="1"]) > .tile:first-child .close, :where([data-columns="2"]) > .tile:nth-child(2) .close { right: calc(4px + var(--toolbar-width, 92px)); }
+.tile:only-child .title { padding-right: calc(47px + var(--toolbar-width, 92px)); }
+.tile:only-child .close { right: calc(4px + var(--toolbar-width, 92px)); }

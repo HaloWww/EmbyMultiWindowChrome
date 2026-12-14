@@ -41,6 +41,7 @@ async function verify(browser, base, file, userscript) {
     await page.waitForFunction(() => window.__embyMultiWindowCacheTest, null, {timeout: 5000});
     await page.evaluate(async ({base, file, userscript}) => {
         const api = window.__embyMultiWindowCacheTest;
+        if (userscript) GM_setValue('embyMultiWindow.userscript.settings', {defaultMuted: true});
         const direct = {url: base + file, nativeTrial: true, isHls: false, playMethod: 'DirectPlay', playSessionId: 'direct'};
         // A compatible source must win even when Emby also offers a transcode.
         const cacheStream = userscript ? {url: base + '/hls/ts/main.m3u8', isHls: true,
@@ -54,6 +55,8 @@ async function verify(browser, base, file, userscript) {
                 reportStopped: base + '/stopped'}});
         const slot = window.testSlot = api.getSlots()[0];
         await slot.segmentsReady;
+        if (slot.video.muted !== !!userscript) throw new Error('Wrong initial audio setting');
+        slot.tile.querySelector('.mute').click();
         await slot.video.play();
         window.absoluteTime = () => slot.video.currentTime + (slot.originalClip?.offset ?? 0);
     }, {base, file, userscript});
@@ -103,6 +106,7 @@ async function verify(browser, base, file, userscript) {
         video.playbackRate = 8;
     });
     await page.waitForFunction(() => window.loops >= 3, null, {timeout: 30000});
+    assert.equal(await page.evaluate(() => testSlot.video.muted), !userscript, 'local loops keep the audio override');
     assert.ok(progress.some(p => p.EventName === 'seek' && Math.abs(p.PositionTicks / 1e7 - 80) < 1), 'Relative seek report');
     await page.evaluate(() => { testSlot.video.playbackRate = 1; });
     await select.selectOption('inner');
@@ -130,6 +134,7 @@ async function verify(browser, base, file, userscript) {
         testSlot.video.currentSrc === url && testSlot.video.readyState >= 2 && !testSlot.video.seeking,
         base + file, {timeout: 10000});
     assert.ok(await page.evaluate(() => testSlot.video.paused && Math.abs(testSlot.video.currentTime - 90.36) < 0.2));
+    assert.equal(await page.evaluate(() => testSlot.video.muted), !userscript, 'returning online keeps the audio override');
     assert.deepEqual(requests.slice(first).filter(r => r.path.startsWith('/hls/') || r.path === '/stop'), []);
     assert.deepEqual(errors, []);
     await context.close();

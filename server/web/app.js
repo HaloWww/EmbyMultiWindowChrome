@@ -5,7 +5,7 @@
     const prefix = 'multiwindow:' + root.pathname + ':';
     const listeners = new Set();
     const defaults = {
-        controlsIdleSeconds: 2.5, previewWidth: 240, mediaCacheMode: 'off',
+        controlsIdleSeconds: 2.5, previewWidth: 240, mediaCacheMode: 'off', defaultMuted: true,
         mediaCacheLimitMb: 128
     };
     function read(key, persistent = true) {
@@ -27,18 +27,23 @@
         write('settings', savedSettings);
     }
     const preferences = {...defaults, ...savedSettings};
-    function changeSettings(values) {
+    function applySettings(values) {
         Object.assign(preferences, values);
-        write('settings', preferences);
         const changes = {};
         for (const [key, newValue] of Object.entries(values)) changes[key] = {newValue};
         listeners.forEach(listener => listener(changes, 'sync'));
+    }
+    function changeSettings(values) {
+        // A different window may have saved a layout since this one opened.
+        const saved = write('settings', {...read('settings'), ...values});
+        applySettings(values);
+        if (!saved) player?.toast('设置已生效，但浏览器未允许保存');
     }
     // The shared player only needs a worker URL and per-browser preferences here.
     window.EmbyMultiWindowPlatform = {
         runtime: {getURL: name => new URL(name, location.href).href},
         storage: {
-            sync: {get: async initial => ({...initial, ...preferences})},
+            sync: {get: async initial => ({...initial, ...preferences}), set: async values => changeSettings(values)},
             onChanged: {addListener: listener => listeners.add(listener)}
         }
     };
@@ -68,7 +73,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.0',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.1',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -524,6 +529,17 @@
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && !document.fullscreenElement && event.target !== $('search')) back();
         if (!$('picker').hidden || !$('welcome').hidden) event.stopImmediatePropagation();
+    });
+    $('defaultMuted').checked = preferences.defaultMuted !== false;
+    $('defaultMuted').onchange = () => changeSettings({defaultMuted: $('defaultMuted').checked});
+    window.addEventListener('storage', event => {
+        if (event.key !== prefix + 'settings') return;
+        // Share the audio default for future panes. Layout stays local to each window.
+        const defaultMuted = read('settings')?.defaultMuted !== false;
+        if (defaultMuted !== preferences.defaultMuted) {
+            $('defaultMuted').checked = defaultMuted;
+            applySettings({defaultMuted});
+        }
     });
     for (const key of ['controlsIdleSeconds', 'previewWidth']) {
         $(key).value = preferences[key];

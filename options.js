@@ -5,6 +5,8 @@
     var output = document.getElementById('previewWidthValue');
     var sample = document.getElementById('previewSample');
     var controlsIdle = document.getElementById('controlsIdleSeconds');
+    var defaultMuted = document.getElementById('defaultMuted');
+    var touchDefault = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     var controlsIdleValue =
         document.getElementById('controlsIdleSecondsValue');
     var resetButton = document.getElementById('resetWindow');
@@ -189,6 +191,15 @@
             flashSaved('控件隐藏延迟已保存');
         });
     });
+    defaultMuted.addEventListener('change', function () {
+        var checked = defaultMuted.checked;
+        chrome.storage.sync.set({defaultMuted: checked}).then(function () {
+            flashSaved(checked ? '新画面将默认静音' : '新画面将默认开启声音');
+        }).catch(function () {
+            defaultMuted.checked = !checked;
+            flashSaved('无法保存静音设置，请重试');
+        });
+    });
     resetButton.addEventListener('click', function () {
         chrome.storage.sync.set({
             windowWidth: 1100,
@@ -225,6 +236,7 @@
     });
 
     chrome.storage.sync.get({
+        defaultMuted: touchDefault,
         previewWidth: 280,
         controlsIdleSeconds: DEFAULT_CONTROLS_IDLE_SECONDS,
         allowedSites: DEFAULT_ALLOWED_SITES,
@@ -251,6 +263,7 @@
                 console.warn('[Emby Multi Window] 无法保存缓存容量迁移', error);
             });
         }
+        defaultMuted.checked = typeof settings.defaultMuted === 'boolean' ? settings.defaultMuted : touchDefault;
         render(settings.previewWidth);
         renderControlsIdle(settings.controlsIdleSeconds);
         allowedSites = Array.isArray(settings.allowedSites) ?

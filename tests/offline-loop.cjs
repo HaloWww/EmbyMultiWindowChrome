@@ -288,6 +288,7 @@ if (require.main === module) (async () => {
             await context.close();
         }
         console.log(JSON.stringify(results, null, 2));
+        fs.mkdirSync(path.join(root, 'analysis'), {recursive: true});
         fs.writeFileSync(path.join(root, 'analysis', 'offline-loop-results.json'), JSON.stringify(results, null, 2) + '\n');
     } finally {
         await browser.close(); await new Promise(resolve => server.close(resolve));

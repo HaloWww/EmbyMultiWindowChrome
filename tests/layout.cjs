@@ -56,6 +56,10 @@ function initialize({userscript}) {
     Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', {configurable: true, get: () => 1920});
     Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', {configurable: true, get: () => 1080});
     HTMLMediaElement.prototype.play = function () {
+        if (window.__blockNextAudiblePlay && !this.muted) {
+            window.__blockNextAudiblePlay = false;
+            return Promise.reject(new DOMException('User interaction required', 'NotAllowedError'));
+        }
         const record = state(this); record.paused = false; record.plays++;
         this.dispatchEvent(new Event('play')); this.dispatchEvent(new Event('playing'));
         return Promise.resolve();
@@ -152,8 +156,10 @@ async function addVideos(page, base, targetCount) {
         }
         api.getSlots().forEach((slot, index) => { slot.video.currentTime = 20 + index; });
     }, {base, targetCount});
-    await page.waitForFunction(count => document.querySelectorAll('.tile').length === count, targetCount);
-    await page.waitForTimeout(60);
+    await page.waitForFunction(count => {
+        const videos = document.querySelectorAll('.tile video');
+        return videos.length === count && [...videos].every(video => window.EmbyPortraitFit.getState(video)?.applied);
+    }, targetCount);
 }
 
 async function snapshot(page) {
@@ -164,6 +170,7 @@ async function snapshot(page) {
 }
 
 async function assertGeometry(page, mode, count) {
+    await page.waitForFunction(value => document.getElementById('grid').dataset.layout === value, mode);
     const geometry = await page.evaluate(() => {
         const grid = document.getElementById('grid'), g = grid.getBoundingClientRect();
         return {mode: grid.dataset.layout, tiles: [...grid.querySelectorAll('.tile')].map(tile => {
@@ -186,6 +193,85 @@ async function assertGeometry(page, mode, count) {
     }
 }
 
+async function checkPanel(page, index) {
+    const panel = page.locator('.embyPortraitFitPanel:visible');
+    assert.equal(await panel.count(), 1, 'only the selected editor is open');
+    const tile = page.locator('.tile').nth(index);
+    const box = await tile.boundingBox(), editor = await panel.boundingBox();
+    assert.ok(editor.x >= box.x && editor.y >= box.y && editor.x + editor.width <= box.x + box.width &&
+        editor.y + editor.height <= box.y + box.height && editor.height > 40,
+        'the entire editor must remain inside the selected tile ' + JSON.stringify({index, box, editor}));
+    assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, 'no clipped sliders');
+    const slider = await panel.getByRole('slider', {name: '缩放倍率'}).boundingBox();
+    assert.ok(slider.y >= editor.y && slider.y + slider.height <= editor.y + editor.height,
+        'the scale should be reachable without scrolling');
+}
+
+async function checkZoom(page, touch) {
+    const tiles = page.locator('.tile'), panel = page.locator('.embyPortraitFitPanel:visible');
+    const activate = locator => touch ? locator.tap() : locator.click();
+    const scales = () => tiles.locator('video').evaluateAll(videos =>
+        videos.map(v => window.EmbyPortraitFit.getState(v).zoom));
+    const before = await scales();
+    for (let index = 0; index < before.length; index++) {
+        await activate(tiles.nth(index).locator('.embyPortraitFitToggle'));
+        await checkPanel(page, index);
+        const range = panel.getByRole('slider', {name: '缩放倍率'});
+        await range.fill('250');
+        assert.deepEqual(await scales(), before.map((value, i) => i === index ? 2.5 : value));
+        await range.fill(String(before[index] * 100));
+    }
+    await activate(panel.locator('.embyPortraitFitClose'));
+}
+
+async function checkMutePreference(page, base, userscript, touch) {
+    const options = await page.context().newPage();
+    await options.goto(base + (userscript ? '/userscript-host?embyMultiWindow=options' : '/options.html'));
+    const checkbox = options.locator('#defaultMuted');
+    assert.equal(await checkbox.isChecked(), touch, 'keep existing defaults until a choice is saved');
+    const muted = () => page.locator('.tile video').evaluateAll(videos => videos.map(v => v.muted));
+    await addVideos(page, base, 1);
+    assert.deepEqual(await muted(), [touch]);
+    await checkbox.setChecked(!touch);
+    await options.locator('#saved.visible').waitFor();
+    await options.reload();
+    assert.equal(await checkbox.isChecked(), !touch, 'options persist both true and false');
+    await options.close();
+    await page.bringToFront();
+    if (touch) await page.evaluate(() => { window.__blockNextAudiblePlay = true; });
+    await addVideos(page, base, 2);
+    assert.deepEqual(await muted(), [touch, !touch], 'a setting change applies only to new videos');
+    const second = page.locator('.tile').nth(1);
+    assert.equal(await second.locator('video').evaluate(v => v.defaultMuted), !touch);
+    if (touch) {
+        await second.locator('.status[data-phase="tap-to-play"]').tap();
+        assert.equal(await second.locator('video').evaluate(v => !v.paused && !v.muted), true,
+            'blocked audible autoplay can be started with a tap');
+    }
+    await second.locator('.play').click();
+    await second.locator('.play').click();
+    assert.deepEqual(await muted(), [touch, !touch], 'playing again must not force sound on');
+    if (touch) {
+        await second.locator('.mute').tap();
+    } else {
+        const slider = second.locator('.volume input');
+        assert.equal(await slider.inputValue(), '0');
+        await slider.fill('0.4');
+        const mute = second.locator('.mute');
+        await mute.click();
+        assert.deepEqual(await muted(), [false, true]);
+        await mute.click();
+        assert.equal(await slider.inputValue(), '0.4', 'unmute restores the previous volume');
+    }
+    await second.locator('.play').click();
+    await second.locator('.play').click();
+    assert.deepEqual(await muted(), [touch, touch], 'the manual override survives pause/resume');
+    await page.reload();
+    await page.waitForFunction(() => window.__embyMultiWindowCacheTest);
+    await addVideos(page, base, 2);
+    assert.deepEqual(await muted(), [!touch, !touch], 'new sessions restore the audio preference');
+}
+
 async function checkTouchLayout(page, base) {
     await addVideos(page, base, 1);
     const zoom = page.locator('.embyPortraitFitToggle').first();
@@ -206,6 +292,13 @@ async function checkTouchLayout(page, base) {
     assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
 
     await addVideos(page, base, 2);
+    await assertGeometry(page, 'column', 2);
+    await checkZoom(page, true);
+    await page.setViewportSize({width: 844, height: 390});
+    await assertGeometry(page, 'grid', 2);
+    await checkZoom(page, true);
+    await page.setViewportSize({width: 390, height: 844});
+    await assertGeometry(page, 'column', 2);
     const mute = page.locator('.tile .mute').first();
     const muted = () => page.locator('.tile video').evaluateAll(v => v.map(el => el.muted));
     assert.deepEqual(await muted(), [true, true]);
@@ -241,8 +334,21 @@ async function checkTouchLayout(page, base) {
     await touch('touchEnd');
     await cdp.detach();
     assert.deepEqual(await order(), [before[1], before[0]], 'touch sorting requires the drag handle');
+    await checkZoom(page, true);
+    await addVideos(page, base, 3);
+    await assertGeometry(page, 'column', 3);
     await addVideos(page, base, 4);
     assert.deepEqual(await scales(), [1, 2, 1, 1], 'reordered video retains zoom and new panes start at 1x');
+    await assertGeometry(page, 'column', 4);
+    await checkZoom(page, true);
+    await page.setViewportSize({width: 844, height: 390});
+    await assertGeometry(page, 'grid', 4);
+    await checkZoom(page, true);
+    await page.setViewportSize({width: 640, height: 360});
+    await page.selectOption('#layoutMode', 'column');
+    await assertGeometry(page, 'column', 4);
+    await checkZoom(page, true);
+    await page.selectOption('#layoutMode', 'auto');
 }
 
 (async () => {
@@ -273,12 +379,24 @@ async function checkTouchLayout(page, base) {
             };
             const page = await open();
             console.log('Testing ' + (userscript ? 'userscript' : 'extension') + ' layout');
-            assert.equal(await page.locator('#layoutMode').inputValue(), 'grid');
+            assert.equal(await page.locator('#layoutMode').inputValue(), 'auto');
             await addVideos(page, base, 1);
             assert.equal(await page.locator('#layoutMode').isVisible(), false, 'single video keeps the original full-area layout');
             await addVideos(page, base, 2);
             assert.equal(await page.locator('#layoutMode').isVisible(), true);
             await assertGeometry(page, 'grid', 2);
+            const autoBefore = await snapshot(page);
+            await checkZoom(page, false);
+            await page.locator('.tile').last().locator('.embyPortraitFitToggle').click();
+            await page.setViewportSize({width: 620, height: 900});
+            await assertGeometry(page, 'column', 2);
+            await checkPanel(page, 1);
+            await page.setViewportSize({width: 760, height: 760});
+            await assertGeometry(page, 'grid', 2);
+            await checkPanel(page, 1);
+            await page.keyboard.press('Escape');
+            await page.setViewportSize({width: 1100, height: 760});
+            assert.deepEqual(await snapshot(page), autoBefore, 'rotation does not touch playback or audio');
 
             const independent = await open(); await addVideos(independent, base, 2);
             const independentBefore = await snapshot(independent);
@@ -287,7 +405,7 @@ async function checkTouchLayout(page, base) {
             await assertGeometry(page, 'column', 2);
             assert.deepEqual(await snapshot(page), twoBefore, 'switching layout preserves existing media elements and playback clocks');
             await page.waitForTimeout(100);
-            assert.equal(await independent.locator('#layoutMode').inputValue(), 'grid', 'an already open window keeps its own layout');
+            assert.equal(await independent.locator('#layoutMode').inputValue(), 'auto', 'an already open window keeps its own layout');
             assert.deepEqual(await snapshot(independent), independentBefore);
             const future = await open(); await addVideos(future, base, 2);
             assert.equal(await future.locator('#layoutMode').inputValue(), 'column', 'future player windows use the saved preference');
@@ -297,6 +415,16 @@ async function checkTouchLayout(page, base) {
             await assertGeometry(page, 'column', 4);
             const fourBefore = await snapshot(page);
             await page.locator('#layoutMode').selectOption('grid'); await assertGeometry(page, 'grid', 4);
+            await page.setViewportSize({width: 500, height: 900});
+            await assertGeometry(page, 'grid', 4);
+            await page.locator('#layoutMode').selectOption('auto');
+            await assertGeometry(page, 'column', 4);
+            const restored = await open(); await addVideos(restored, base, 2);
+            assert.equal(await restored.locator('#layoutMode').inputValue(), 'auto', 'persist auto, not its current orientation');
+            await assertGeometry(restored, 'grid', 2);
+            await restored.close();
+            await page.setViewportSize({width: 1100, height: 760});
+            await assertGeometry(page, 'grid', 4);
             await page.locator('#layoutMode').selectOption('column'); await assertGeometry(page, 'column', 4);
             assert.deepEqual(await snapshot(page), fourBefore);
             await page.locator('#layoutMode').focus(); await page.keyboard.press('f');
@@ -339,13 +467,15 @@ async function checkTouchLayout(page, base) {
             });
             assert.ok(singleGeometry.top <= 1 && Math.abs(singleGeometry.height - singleGeometry.viewport) <= 1,
                 'a single video reclaims the narrow layout toolbar row');
+            await checkMutePreference(await open(), base, userscript, false);
             assert.deepEqual(errors, [], `${userscript ? 'userscript' : 'extension'} page errors`);
             await context.close();
             const phone = await createContext({viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true});
             await checkTouchLayout(await open(phone), base);
+            await checkMutePreference(await open(phone), base, userscript, true);
             assert.deepEqual(errors, [], 'mobile player errors');
             await phone.close();
-            console.log(`${userscript ? 'Userscript' : 'Extension'} layout: 2/4 geometry, playback continuity, independent windows, preferences, keyboard, reorder and fullscreen OK`);
+            console.log(`${userscript ? 'Userscript' : 'Extension'}: auto/manual layout, zoom panel ownership, default mute, playback continuity, independent windows, keyboard, reorder and fullscreen OK`);
         }
     } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
 })().catch(error => { console.error(error); process.exitCode = 1; server.close(); });

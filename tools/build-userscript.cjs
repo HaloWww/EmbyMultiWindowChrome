@@ -2,7 +2,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
-const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+// Produce identical embedded HTML, CSS and worker strings on Windows and Linux.
+const read = name => fs.readFileSync(path.join(root, name), 'utf8').replace(/\r\n/g, '\n');
 const version = JSON.parse(read('manifest.json')).version;
 const greasyFork = process.argv.includes('--greasyfork');
 const header = `// ==UserScript==
@@ -11,7 +12,7 @@ const header = `// ==UserScript==
 // @version      ${version}
 // @author       HaloWww (westmelon)
 // @license      All Rights Reserved
-// @description  从 Emby 详情页或播放页加入四画面，支持进度接续、网格与竖排、MP4 原片缓存循环和缩放平移
+// @description  从 Emby 详情页或播放页加入四画面，支持自动布局、独立缩放与静音、进度接续和 MP4 原片缓存循环
 // @match        http://*/*
 // @match        https://*/*
 // @run-at       document-start

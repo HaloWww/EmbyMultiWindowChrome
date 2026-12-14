@@ -189,6 +189,22 @@ section {
     accent-color: #52b54b;
 }
 
+.mute-setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#defaultMuted {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    accent-color: #52b54b;
+    cursor: pointer;
+}
+
 .setting-head {
     display: flex;
     justify-content: space-between;

@@ -59,23 +59,19 @@ async function run(engine) {
     const zoomPanel = page.locator('.embyPortraitFitPanel:visible');
     async function checkControls(count) {
         await controls();
-        // The zoom controls float outside the tiles. Match by screen position,
-        // not load order, and check the actual touch target after rotation.
+        // Check the actual hit targets after rotation, including the layout picker.
         await page.waitForFunction(n => {
             const tiles = [...document.querySelectorAll('.tile')];
-            const toggles = [...document.querySelectorAll('.embyPortraitFitToggle')];
-            return tiles.length === n && toggles.length === n && tiles.every(tile => {
+            return tiles.length === n && tiles.every(tile => {
                 const box = tile.getBoundingClientRect();
-                return toggles.some(toggle => {
-                    const r = toggle.getBoundingClientRect();
-                    return r.width && r.height && r.left >= box.left && r.right <= box.right &&
-                        r.top >= box.top && r.bottom <= box.bottom;
-                });
+                const r = tile.querySelector('.embyPortraitFitToggle')?.getBoundingClientRect();
+                return r?.width && r.height && r.left >= box.left && r.right <= box.right &&
+                    r.top >= box.top && r.bottom <= box.bottom;
             });
         }, count);
         const blocked = await page.evaluate(() => {
             const selectors = '.embyPortraitFitToggle, .tile .play, .tile .mute, .tile .drag-handle,' +
-                ' .tile .close, .tile .seek input, .tile .segments select:enabled, #windowTools button:not([hidden])';
+                ' .tile .close, .tile .seek input, .tile .segments select:enabled, #windowTools button:not([hidden]), #layoutMode';
             return [...document.querySelectorAll(selectors)].filter(button => {
                 const r = button.getBoundingClientRect();
                 return !button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
@@ -165,14 +161,18 @@ async function run(engine) {
         await zoomPanel.locator('.embyPortraitFitClose').tap();
         await playing(2);
     }
-    async function checkQuadZoom() {
-        await checkControls(4);
-        for (let i = 0; i < 4; i++) {
+    async function checkZoomPanels(count) {
+        await checkControls(count);
+        for (let i = 0; i < count; i++) {
             await controls();
             const button = zoomButtons.nth(i);
             await button.tap();
             await zoomPanel.waitFor();
             assert.equal(await button.getAttribute('aria-expanded'), 'true');
+            const cell = await page.locator('.tile').nth(i).boundingBox();
+            const panel = await zoomPanel.boundingBox();
+            assert.ok(panel.x >= cell.x && panel.y >= cell.y && panel.x + panel.width <= cell.x + cell.width &&
+                panel.y + panel.height <= cell.y + cell.height, 'zoom editor must stay inside tile ' + i);
             await zoomPanel.locator('.embyPortraitFitClose').tap();
             await zoomPanel.waitFor({state: 'hidden'});
         }
@@ -222,6 +222,7 @@ async function run(engine) {
         await page.tap('#watch');
         await playing(2);
         const tiles = page.locator('.tile');
+        assert.equal(await page.inputValue('#layoutMode'), 'auto');
         assert.ok((await tiles.nth(1).boundingBox()).y > 300);
         assert.ok(await page.evaluate(() => Array.from(document.querySelectorAll('video')).every(v => v.playsInline && v.muted)));
         await controls();
@@ -240,8 +241,20 @@ async function run(engine) {
         assert.equal(await tiles.count(), 2);
         await page.setViewportSize({width: 844, height: 390});
         await page.waitForFunction(() => document.querySelectorAll('.tile')[1].offsetLeft > 300);
+        await checkZoomPanels(2);
+        await page.selectOption('#layoutMode', 'column');
+        assert.equal((await tiles.nth(1).boundingBox()).x, 0);
+        await page.selectOption('#layoutMode', 'auto');
+        assert.ok((await tiles.nth(1).boundingBox()).x > 300);
         await controls();
         await page.tap('#newWindow');
+        await page.tap('#preferences');
+        assert.equal(await page.isChecked('#defaultMuted'), true);
+        await page.uncheck('#defaultMuted');
+        assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).defaultMuted, settingsKey), false);
+        assert.deepEqual(await page.locator('video').evaluateAll(v => v.map(video => video.muted)), [true, true]);
+        await page.check('#defaultMuted');
+        await page.tap('#done');
         await film(3).tap();
         await film(4).tap();
         await film(5).tap();
@@ -250,12 +263,12 @@ async function run(engine) {
         await playing(4);
         await controls();
         await snap('landscape');
-        await checkQuadZoom();
+        await checkZoomPanels(4);
         await page.setViewportSize({width: 390, height: 844});
         await page.waitForFunction(() => document.querySelectorAll('.tile')[3].offsetTop > 580);
         await controls();
         await snap('quad');
-        await checkQuadZoom();
+        await checkZoomPanels(4);
         assert.equal(await page.locator('.tile').evaluateAll(nodes => nodes.some(n => n.scrollWidth > n.clientWidth + 1)), false);
         await page.tap('#newWindow');
         await film(2).tap();
