@@ -493,7 +493,8 @@ body {
     pointer-events: none;
 }
 
-.controls-hidden #windowTools:focus-within {
+#stage:not(.is-fullscreen).controls-hidden #windowTools:focus-within,
+#stage.is-fullscreen:not(.toolbar-away) #windowTools:has(:focus-visible) {
     opacity: 1;
     pointer-events: auto;
 }
@@ -783,4 +784,68 @@ body:not([data-multi-window="web"]) .touch-player #windowTools { top: 4px; right
 #stage .is-editing .embyPortraitFitDrag { width: auto; }
 @media (pointer: coarse) {
     #stage.touch-player .embyPortraitFitHint { display: none; }
+}
+
+/* Fullscreen controls overlay the picture. Only the controls need the safe
+   inset. Showing and hiding them must never resize a video or change its crop. */
+#stage.is-fullscreen #grid {
+    padding-top: 0;
+}
+
+#stage.is-fullscreen.toolbar-away #windowTools {
+    opacity: 0;
+    pointer-events: none;
+}
+
+#stage.is-fullscreen.has-layout-control #windowTools {
+    top: calc(4px + env(safe-area-inset-top));
+    right: calc(48px + env(safe-area-inset-right));
+}
+
+#stage.is-fullscreen #grid .tile:first-child,
+#stage.is-fullscreen #grid[data-layout="grid"] .tile:nth-child(2) {
+    --top-inset: env(safe-area-inset-top);
+    --stacked-inset: calc(46px + env(safe-area-inset-top));
+}
+
+#stage.is-fullscreen .tile :is(.title, .drag-handle, .close, .embyPortraitFitToggle) {
+    translate: 0 var(--top-inset, 0px);
+}
+
+/* Keep the top-right title clear of the floating layout and window buttons. */
+@container (min-width: 440px) {
+    #stage.is-fullscreen.has-layout-control:not(.toolbar-away) #grid[data-layout="column"] .tile:first-child .title,
+    #stage.is-fullscreen.has-layout-control:not(.toolbar-away) #grid[data-layout="grid"] .tile:nth-child(2) .title {
+        padding-right: 312px;
+    }
+}
+
+/* On small panes the top row needs two lines of buttons. Move the per-video
+   buttons, never the grid, and keep their hit targets stationary. */
+@container (width < 440px) {
+    #stage.is-fullscreen.has-layout-control .tile :is(.title, .drag-handle, .close, .embyPortraitFitToggle) {
+        translate: 0 var(--stacked-inset, 0px);
+    }
+    #stage.is-fullscreen.has-layout-control .tile .embyPortraitFitTools .embyPortraitFitToggle {
+        top: 4px;
+        left: 39px;
+        right: auto;
+    }
+    #stage.is-fullscreen.has-layout-control .tile .title {
+        top: 0;
+        padding: 10px 46px 16px 84px;
+    }
+    #stage.is-fullscreen.has-layout-control:not(.touch-player) .tile .title {
+        padding-left: 120px;
+    }
+}
+
+@media (width < 440px) {
+    #stage.is-fullscreen.has-layout-control #windowTools {
+        right: 50%;
+        translate: 50% 0;
+        width: max-content;
+        max-width: calc(100% - 12px);
+    }
+    #stage.is-fullscreen #layoutControl { min-width: 0; }
 }

@@ -79,6 +79,37 @@ async function run(engine) {
         });
         assert.deepEqual(blocked, [], 'Unreachable player controls: ' + blocked.join(', '));
     }
+    async function checkFullscreen(count) {
+        await controls();
+        if (await page.isHidden('#fullscreen')) {
+            assert.notEqual(engine, 'chromium', 'Expected the Chromium fullscreen API');
+            return;
+        }
+        const tiles = page.locator('.tile');
+        const bounds = () => tiles.evaluateAll(nodes => nodes.map(tile => tile.getBoundingClientRect().toJSON()));
+        const windowed = await bounds();
+        await page.tap('#fullscreen');
+        await page.waitForSelector('#stage.is-fullscreen');
+        await checkControls(count);
+        const full = await bounds();
+        assert.equal(full[0].top, 0, 'The toolbar must not reserve a row in fullscreen');
+        assert.equal(full.at(-1).bottom, await page.evaluate(() => innerHeight));
+        const exit = await page.locator('#fullscreen').boundingBox();
+        await page.touchscreen.tap(full[0].width / 2, full[0].height / 2);
+        await page.waitForFunction(() => {
+            const style = getComputedStyle(document.querySelector('#windowTools'));
+            return style.opacity === '0' && style.pointerEvents === 'none';
+        });
+        assert.deepEqual(await bounds(), full, 'Hiding controls must not move or resize any video');
+        // A tap where the hidden exit button was should only reveal the tools.
+        await page.touchscreen.tap(exit.x + exit.width / 2, exit.y + exit.height / 2);
+        await page.waitForSelector('#stage.is-fullscreen:not(.controls-hidden)');
+        assert.deepEqual(await bounds(), full);
+        await checkZoomPanels(count);
+        await page.tap('#fullscreen');
+        await page.waitForSelector('#stage.is-fullscreen', {state: 'detached'});
+        assert.deepEqual(await bounds(), windowed, 'Exiting fullscreen restores the windowed toolbar row');
+    }
     async function chromiumPinch() {
         const cdp = await context.newCDPSession(page);
         const send = (type, ...xs) => cdp.send('Input.dispatchTouchEvent', {
@@ -230,6 +261,7 @@ async function run(engine) {
         assert.deepEqual(await page.locator('video').evaluateAll(v => v.map(video => video.muted)), [false, true]);
         await page.locator('.mute').first().tap();
         await snap('dual');
+        await checkFullscreen(2);
         await checkDualZoom();
         // Revealing the toolbar with a tap must not click a newly visible X.
         await controls();
@@ -288,11 +320,13 @@ async function run(engine) {
         await playing(4);
         await controls();
         await snap('landscape');
+        await checkFullscreen(4);
         await checkZoomPanels(4);
         await page.setViewportSize({width: 390, height: 844});
         await page.waitForFunction(() => document.querySelectorAll('.tile')[3].offsetTop > 580);
         await controls();
         await snap('quad');
+        await checkFullscreen(4);
         await checkZoomPanels(4);
         assert.equal(await page.locator('.tile').evaluateAll(nodes => nodes.some(n => n.scrollWidth > n.clientWidth + 1)), false);
         await page.tap('#newWindow');

@@ -32,6 +32,8 @@
     var toast = document.getElementById('toast');
     var newWindowButton = document.getElementById('newWindow');
     var fullscreenButton = document.getElementById('fullscreen');
+    var windowTools = document.getElementById('windowTools');
+    var fullscreenDisplay = window.matchMedia && window.matchMedia('(display-mode: fullscreen)');
     var layoutControl = document.getElementById('layoutControl');
     var layoutMode = document.getElementById('layoutMode');
     var touchPlayer = web || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
@@ -3727,7 +3729,13 @@
         });
     }
 
-    function revealControls() {
+    function revealControls(event) {
+        // In fullscreen the global toolbar has its own activation zone.
+        // A tap or keyboard command still exposes all controls together.
+        var away = stage.classList.contains('is-fullscreen') && event &&
+            (event.pointerType === 'mouse' || event.pointerType === 'pen') &&
+            event.clientY > 56 && !windowTools.contains(event.target);
+        stage.classList.toggle('toolbar-away', !!away);
         stage.classList.remove('controls-hidden');
         clearTimeout(controlsTimer);
         controlsTimer = setTimeout(hideControls, settings.controlsIdleMs);
@@ -3810,7 +3818,7 @@
             // Wait for a tap. Revealing controls under a second finger can
             // turn the intended pinch into a seek, pause or even a close.
             if (event.pointerType === 'touch' && event.target.tagName === 'VIDEO') return;
-            revealControls();
+            revealControls(event);
         });
     });
     // A touch browser may hit-test again between pointerup and click. Wait
@@ -3845,7 +3853,9 @@
             var enter = stage.requestFullscreen || stage.webkitRequestFullscreen;
             var action = document.fullscreenElement || document.webkitFullscreenElement ?
                 exit.call(document) : enter.call(stage, {navigationUI: 'hide'});
-            Promise.resolve(action).catch(function (error) {
+            // Apply the new geometry as soon as the fullscreen promise
+            // settles. The browser may dispatch fullscreenchange a frame later.
+            Promise.resolve(action).then(syncFullscreen).catch(function (error) {
                 showToast(error.message || '无法进入全屏，请使用浏览器的全屏功能。', 4800);
             });
         } catch (error) {
@@ -3854,9 +3864,16 @@
     }
     fullscreenButton.hidden = !(document.fullscreenEnabled || document.webkitFullscreenEnabled);
     fullscreenButton.addEventListener('click', toggleFullscreen);
+    var fullscreenMode;
     function syncFullscreen() {
+        var element = document.fullscreenElement || document.webkitFullscreenElement;
+        // F11 can put the browser in fullscreen without a fullscreen element.
+        var mode = element === stage ? 'player' : fullscreenDisplay?.matches ? 'browser' : 'window';
+        if (fullscreenMode === mode) return;
+        fullscreenMode = mode;
+        stage.classList.toggle('is-fullscreen', mode !== 'window');
         updateGrid();
-        var active = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        var active = mode === 'player';
         fullscreenButton.textContent = active ? '⤢' : '⛶';
         fullscreenButton.title = active ? '退出全屏（Esc / F）' : '全屏（F / 双击画面）';
         fullscreenButton.setAttribute('aria-label', active ? '退出全屏' : '全屏');
@@ -3865,6 +3882,7 @@
     }
     document.addEventListener('fullscreenchange', syncFullscreen);
     document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    fullscreenDisplay?.addEventListener?.('change', syncFullscreen);
     stage.addEventListener('dblclick', function (event) {
         if (event.target === stage || event.target === grid || event.target.tagName === 'VIDEO') {
             event.preventDefault();
@@ -3965,8 +3983,7 @@
         settings.mediaCacheLimitMb = clampMediaCacheLimit(migratedLimit);
         return migration;
     });
-    updateGrid();
-    revealControls();
+    syncFullscreen();
     window.addEventListener('resize', function () {
         if (grid.dataset.layout !== currentLayout()) { updateGrid(); }
     });
