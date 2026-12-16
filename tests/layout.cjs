@@ -249,6 +249,80 @@ async function checkFloatingTools(page, fullscreen) {
     await visible(true);
 }
 
+async function checkIdleControls(page, base) {
+    // Exercise the real idle timer without waiting 30 seconds per gesture.
+    const idle = () => page.clock.fastForward(31000);
+    const hidden = () => page.evaluate(() => document.getElementById('stage').classList.contains('controls-hidden'));
+    await addVideos(page, base, 2);
+    const before = await snapshot(page);
+    await page.mouse.move(260, 230);
+    await idle();
+    assert.equal(await hidden(), true, 'playback hides idle controls');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => !!document.activeElement.closest('.tile')), true);
+    assert.equal(await hidden(), false, 'Tab from outside the stage reveals the focused button');
+    await idle();
+    assert.equal(await hidden(), false, 'a focused keyboard control must not disappear');
+    await page.mouse.move(260, 246);
+    await idle();
+    assert.equal(await hidden(), true, 'moving the pointer returns to ordinary idle behavior');
+    assert.deepEqual(await snapshot(page), before, 'keyboard navigation does not interrupt the videos');
+
+    for (const selector of ['.seek input', '.volume input']) {
+        await page.mouse.move(260, 250);
+        await page.locator(selector).first().hover();
+        await page.mouse.down();
+        await idle();
+        assert.equal(await hidden(), false, selector + ' stays visible while held');
+        await page.mouse.up();
+        assert.equal(await hidden(), false, 'release gives the user a full idle interval');
+        await idle();
+        assert.equal(await hidden(), true, 'release restarts the idle timer');
+    }
+
+    const seek = page.locator('.seek input').first();
+    for (const type of ['pointercancel', 'lostpointercapture', 'blur']) {
+        await seek.dispatchEvent('pointerdown', {pointerType: 'touch', pointerId: 7, button: 0});
+        await idle();
+        assert.equal(await hidden(), false, 'touch drag stays visible');
+        // Capture can be lost to the browser or another element, not the slider.
+        await page.evaluate(type => window.dispatchEvent(type === 'blur' ? new Event(type) :
+            new PointerEvent(type, {pointerType: 'touch', pointerId: 7})), type);
+        await idle();
+        assert.equal(await hidden(), true, type + ' restores auto-hide');
+        assert.equal(await page.evaluate(() => window.__embyMultiWindowCacheTest.getSlots()[0].seekDragging),
+            false, type + ' releases the seek lock');
+    }
+    // Two fingers can hold different panes. Releasing one must not unlock the other.
+    const pointer = (index, type) => page.locator('.seek input').nth(index).dispatchEvent(type,
+        {pointerType: 'touch', pointerId: index + 1, button: 0});
+    await pointer(0, 'pointerdown');
+    await pointer(1, 'pointerdown');
+    await pointer(0, 'pointerup');
+    await idle();
+    assert.equal(await hidden(), false);
+    assert.deepEqual(await page.evaluate(() => window.__embyMultiWindowCacheTest.getSlots().map(s => s.seekDragging)),
+        [false, true]);
+    await pointer(1, 'pointerup');
+    await idle();
+    assert.equal(await hidden(), true);
+    assert.deepEqual((await snapshot(page))[1], before[1], 'other videos keep playing unchanged');
+    await page.keyboard.press('Tab');
+    await page.locator('.tile').first().locator('.close').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.tile').count(), 1);
+    await idle();
+    assert.equal(await hidden(), true, 'removing a keyboard-focused pane must not pin the overlay');
+
+    await page.mouse.move(280, 297);
+    await page.locator('.volume input').dispatchEvent('pointerdown', {pointerType: 'touch', pointerId: 18, button: 0});
+    await page.locator('.close').dispatchEvent('click');
+    await idle();
+    assert.equal(await hidden(), true, 'removing a pane must release any active slider');
+
+    await page.close();
+}
+
 async function checkMutePreference(page, base, userscript, touch) {
     const options = await page.context().newPage();
     await options.goto(base + (userscript ? '/userscript-host?embyMultiWindow=options' : '/options.html'));
@@ -397,11 +471,14 @@ async function checkTouchLayout(page, base) {
             const errors = [];
             const context = await createContext({viewport: {width: 1100, height: 760}});
             const url = base + (userscript ? '/userscript-host?embyMultiWindow=player&embyMultiWindowId=layout-test&cacheTest=1' : '/player.html?cacheTest=1');
-            const open = async (ctx = context) => {
-                const page = await ctx.newPage(); await page.goto(url);
+            const open = async (ctx = context, clock = false) => {
+                const page = await ctx.newPage();
+                if (clock) await page.clock.install();
+                await page.goto(url);
                 await page.waitForFunction(() => window.__embyMultiWindowCacheTest && document.getElementById('layoutMode'));
                 return page;
             };
+            await checkIdleControls(await open(context, true), base);
             const page = await open();
             console.log('Testing ' + (userscript ? 'userscript' : 'extension') + ' layout');
             assert.equal(await page.locator('#layoutMode').inputValue(), 'auto');
@@ -502,7 +579,7 @@ async function checkTouchLayout(page, base) {
             await checkMutePreference(await open(phone), base, userscript, true);
             assert.deepEqual(errors, [], 'mobile player errors');
             await phone.close();
-            console.log(`${userscript ? 'Userscript' : 'Extension'}: auto/manual layout, zoom panel ownership, default mute, playback continuity, independent windows, keyboard, reorder and fullscreen OK`);
+            console.log(`${userscript ? 'Userscript' : 'Extension'}: idle controls, auto/manual layout, zoom panel ownership, default mute, playback continuity, independent windows, keyboard, reorder and fullscreen OK`);
         }
     } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
 })().catch(error => { console.error(error); process.exitCode = 1; server.close(); });

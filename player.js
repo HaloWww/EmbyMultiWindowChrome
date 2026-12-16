@@ -320,6 +320,8 @@
     var draining = false;
     var drainAgain = false;
     var controlsTimer = null;
+    var sliderPointers = new Map();
+    var keyboardControl = null;
     var toastTimer = null;
     var settingsReadyPromise = null;
     var settings = {
@@ -1289,6 +1291,14 @@
         if (dragState && (dragState.tile === slot.tile || dragState.target === slot.tile)) {
             clearDragState();
         }
+        // Removing a tile can end a gesture without a pointerup or focusout.
+        if (keyboardControl && slot.tile.contains(keyboardControl)) {
+            keyboardControl = null;
+            scheduleControlsIdle();
+        }
+        sliderPointers.forEach(function (drag, pointerId) {
+            if (drag.slot === slot) finishSliderDrag(pointerId);
+        });
         reportStopped(slot, keepalive);
         slots.delete(id);
         destroyMedia(slot);
@@ -3076,9 +3086,14 @@
             return Math.max(0, Math.min(1000,
                 (event.clientX - rect.left) / Math.max(1, rect.width) * 1000));
         }
-        seekSlider.addEventListener('pointerdown', function () {
-            slot.seekDragging = true;
-        });
+        function startSliderDrag(event) {
+            if (event.button !== 0) return;
+            var seeking = event.currentTarget === seekSlider;
+            if (seeking) slot.seekDragging = true;
+            sliderPointers.set(event.pointerId, {slot: slot, seeking: seeking});
+        }
+        seekSlider.addEventListener('pointerdown', startSliderDrag);
+        volumeSlider.addEventListener('pointerdown', startSliderDrag);
         seekSlider.addEventListener('pointerenter', function (event) {
             updatePreview(slot, pointerValue(event));
         });
@@ -3103,16 +3118,8 @@
             }
         });
         seekSlider.addEventListener('change', function () {
-            slot.seekDragging = false;
             preview.hidden = true;
             reportProgress(slot, 'seek');
-        });
-        seekSlider.addEventListener('pointerup', function () {
-            slot.seekDragging = false;
-        });
-        seekSlider.addEventListener('pointercancel', function () {
-            slot.seekDragging = false;
-            preview.hidden = true;
         });
         video.addEventListener('loadedmetadata', function () {
             diagnosticLog('video-loadedmetadata', {
@@ -3731,6 +3738,14 @@
         });
     }
 
+    function scheduleControlsIdle() {
+        clearTimeout(controlsTimer);
+        // A stationary pointer is not idle if the user is still scrubbing.
+        if (!sliderPointers.size && !keyboardControl) {
+            controlsTimer = setTimeout(hideControls, settings.controlsIdleMs);
+        }
+    }
+
     function revealControls(event) {
         // A layout or playback update can wake the per-video controls without
         // revealing the window toolbar in the middle of the picture.
@@ -3740,8 +3755,7 @@
                 !windowTools.contains(event.target));
         }
         stage.classList.remove('controls-hidden');
-        clearTimeout(controlsTimer);
-        controlsTimer = setTimeout(hideControls, settings.controlsIdleMs);
+        scheduleControlsIdle();
     }
 
     function onQueueUpdated(message) {
@@ -3821,6 +3835,7 @@
             // Wait for a tap. Revealing controls under a second finger can
             // turn the intended pinch into a seek, pause or even a close.
             if (event.pointerType === 'touch' && event.target.tagName === 'VIDEO') return;
+            keyboardControl = name === 'keydown' && event.target.closest('.tile, #windowTools') ? event.target : null;
             revealControls(event);
         });
     });
@@ -3841,11 +3856,41 @@
             revealControls();
         } else hideControls();
     });
-    windowTools.addEventListener('focusin', function (event) {
-        if (event.target.matches(':focus-visible')) {
+    // Native range controls can finish a drag outside the original tile.
+    function finishSliderDrag(pointerId) {
+        var drag = sliderPointers.get(pointerId);
+        if (!sliderPointers.delete(pointerId)) return;
+        if (drag.seeking && !Array.from(sliderPointers.values()).some(function (other) {
+            return other.seeking && other.slot === drag.slot;
+        })) {
+            drag.slot.seekDragging = false;
+            drag.slot.preview.hidden = true;
+        }
+        scheduleControlsIdle();
+    }
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (name) {
+        window.addEventListener(name, function (event) {
+            finishSliderDrag(event.pointerId);
+        }, true);
+    });
+    window.addEventListener('blur', function () {
+        if (!sliderPointers.size && !keyboardControl) return;
+        keyboardControl = null;
+        sliderPointers.forEach(function (_, id) { finishSliderDrag(id); });
+        scheduleControlsIdle();
+    });
+    // The first Tab may originate outside the player, after the controls faded.
+    stage.addEventListener('focusin', function (event) {
+        if (!sliderPointers.size && event.target.closest('.tile, #windowTools') && event.target.matches(':focus-visible')) {
+            keyboardControl = event.target;
             stage.classList.remove('toolbar-away');
             revealControls();
         }
+    });
+    stage.addEventListener('focusout', function (event) {
+        if (event.target !== keyboardControl) return;
+        keyboardControl = null;
+        scheduleControlsIdle();
     });
     if (layoutMode) layoutMode.addEventListener('change', function () {
         settings.playerLayout = layoutPreference(layoutMode.value);
