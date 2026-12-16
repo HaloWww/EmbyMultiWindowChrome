@@ -224,14 +224,14 @@ async function checkZoom(page, touch) {
     await activate(panel.locator('.embyPortraitFitClose'));
 }
 
-async function checkFullscreenTools(page) {
+async function checkFloatingTools(page, fullscreen) {
     const geometry = () => page.locator('.tile').evaluateAll(tiles =>
         tiles.map(tile => tile.getBoundingClientRect().toJSON()));
     const visible = shown => page.waitForFunction(expected => {
         const style = getComputedStyle(document.getElementById('windowTools'));
         return style.opacity === (expected ? '1' : '0') && style.pointerEvents === (expected ? 'auto' : 'none');
     }, shown);
-    await page.waitForSelector('#stage.is-fullscreen');
+    await page.waitForSelector(fullscreen ? '#stage.is-fullscreen' : '#stage:not(.is-fullscreen)');
     const full = await geometry();
     assert.equal(full[0].top, 0);
     await page.mouse.move(240, 210);
@@ -239,6 +239,7 @@ async function checkFullscreenTools(page) {
     await page.mouse.move(240, 3);
     await visible(true);
     await page.locator('#layoutMode').click({trial: true});
+    await page.locator('#fullscreen').focus();
     await page.keyboard.press('Shift+Tab');
     await visible(true);
     await page.mouse.move(260, 230);
@@ -463,24 +464,20 @@ async function checkTouchLayout(page, base) {
             assert.deepEqual(await snapshot(page), fourBefore, 'reordering keeps media nodes and streams alive');
 
             await page.bringToFront();
+            await checkFloatingTools(page, false);
             await page.locator('#fullscreen').click(); await page.waitForFunction(() => document.fullscreenElement?.id === 'stage');
             await assertGeometry(page, 'column', 4);
-            await checkFullscreenTools(page);
+            await checkFloatingTools(page, true);
             await page.evaluate(() => document.getElementById('layoutMode').blur()); await page.keyboard.press('f');
             await page.waitForFunction(() => !document.fullscreenElement);
             assert.deepEqual(await snapshot(page), fourBefore);
             await page.setViewportSize({width: 500, height: 900}); await assertGeometry(page, 'column', 4);
-            const tools = await page.evaluate(() => {
-                const layout = document.getElementById('layoutMode').getBoundingClientRect();
-                const first = document.querySelector('.tile').getBoundingClientRect();
-                return {bottom: layout.bottom, firstTop: first.top};
-            });
-            assert.ok(tools.bottom <= tools.firstTop, 'narrow windows reserve room above the first video for layout controls');
+            await checkFloatingTools(page, false);
             await page.locator('#fullscreen').click();
-            await checkFullscreenTools(page);
+            await checkFloatingTools(page, true);
             await page.locator('#fullscreen').click();
             await page.waitForFunction(() => !document.fullscreenElement);
-            assert.equal((await page.locator('.tile').first().boundingBox()).y, tools.firstTop);
+            assert.equal((await page.locator('.tile').first().boundingBox()).y, 0);
 
             await page.reload(); await page.waitForFunction(() => window.__embyMultiWindowCacheTest && document.getElementById('layoutMode'));
             await addVideos(page, base, 2);

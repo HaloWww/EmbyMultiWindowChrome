@@ -81,13 +81,15 @@ async function run(engine) {
     }
     async function checkFullscreen(count) {
         await controls();
+        const tiles = page.locator('.tile');
+        const bounds = () => tiles.evaluateAll(nodes => nodes.map(tile => tile.getBoundingClientRect().toJSON()));
+        const windowed = await bounds();
+        assert.equal(windowed[0].top, 0, 'Windowed playback starts at the top edge');
+        await checkControls(count);
         if (await page.isHidden('#fullscreen')) {
             assert.notEqual(engine, 'chromium', 'Expected the Chromium fullscreen API');
             return;
         }
-        const tiles = page.locator('.tile');
-        const bounds = () => tiles.evaluateAll(nodes => nodes.map(tile => tile.getBoundingClientRect().toJSON()));
-        const windowed = await bounds();
         await page.tap('#fullscreen');
         await page.waitForSelector('#stage.is-fullscreen');
         await checkControls(count);
@@ -108,7 +110,7 @@ async function run(engine) {
         await checkZoomPanels(count);
         await page.tap('#fullscreen');
         await page.waitForSelector('#stage.is-fullscreen', {state: 'detached'});
-        assert.deepEqual(await bounds(), windowed, 'Exiting fullscreen restores the windowed toolbar row');
+        assert.deepEqual(await bounds(), windowed, 'Leaving fullscreen keeps the toolbar over the video');
     }
     async function chromiumPinch() {
         const cdp = await context.newCDPSession(page);

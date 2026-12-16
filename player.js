@@ -33,6 +33,8 @@
     var newWindowButton = document.getElementById('newWindow');
     var fullscreenButton = document.getElementById('fullscreen');
     var windowTools = document.getElementById('windowTools');
+    // Keep the toolbar out of the picture until a mouse approaches the top.
+    stage.classList.toggle('toolbar-away', !!window.matchMedia?.('(pointer: fine)').matches);
     var fullscreenDisplay = window.matchMedia && window.matchMedia('(display-mode: fullscreen)');
     var layoutControl = document.getElementById('layoutControl');
     var layoutMode = document.getElementById('layoutMode');
@@ -3730,12 +3732,13 @@
     }
 
     function revealControls(event) {
-        // In fullscreen the global toolbar has its own activation zone.
-        // A tap or keyboard command still exposes all controls together.
-        var away = stage.classList.contains('is-fullscreen') && event &&
-            (event.pointerType === 'mouse' || event.pointerType === 'pen') &&
-            event.clientY > 56 && !windowTools.contains(event.target);
-        stage.classList.toggle('toolbar-away', !!away);
+        // A layout or playback update can wake the per-video controls without
+        // revealing the window toolbar in the middle of the picture.
+        if (event && (event.pointerType || event.type === 'keydown')) {
+            var pointing = event.pointerType === 'mouse' || event.pointerType === 'pen';
+            stage.classList.toggle('toolbar-away', pointing && event.clientY > 56 &&
+                !windowTools.contains(event.target));
+        }
         stage.classList.remove('controls-hidden');
         clearTimeout(controlsTimer);
         controlsTimer = setTimeout(hideControls, settings.controlsIdleMs);
@@ -3833,8 +3836,16 @@
     stage.addEventListener('click', function (event) {
         if (event.target !== tappedVideo) return;
         tappedVideo = null;
-        if (stage.classList.contains('controls-hidden')) revealControls();
-        else hideControls();
+        if (stage.classList.contains('controls-hidden') || stage.classList.contains('toolbar-away')) {
+            stage.classList.remove('toolbar-away');
+            revealControls();
+        } else hideControls();
+    });
+    windowTools.addEventListener('focusin', function (event) {
+        if (event.target.matches(':focus-visible')) {
+            stage.classList.remove('toolbar-away');
+            revealControls();
+        }
     });
     if (layoutMode) layoutMode.addEventListener('change', function () {
         settings.playerLayout = layoutPreference(layoutMode.value);

@@ -202,7 +202,7 @@ select option { background: #1b222b; }
     #results { grid-template-columns: repeat(auto-fill, minmax(150px,1fr)); }
 }
 
-/* In windowed mode multiple videos share a toolbar row. */
+/* Keep the video flush with the top. The floating controls handle the top inset. */
 #empty { width: 100%; height: 100%; color: var(--accent); }
 #empty svg { width: 44px; height: 44px; }
 #windowTools {
@@ -211,8 +211,7 @@ select option { background: #1b222b; }
 }
 #windowTools button { width: 38px; height: 38px; font-size: 21px; }
 #stage { background: black; }
-#grid { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-.touch-player.has-layout-control #grid { padding-top: calc(46px + env(safe-area-inset-top)); }
+#grid { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 #stage:has(#fullscreen[hidden]) { --toolbar-width: 48px; }
 .tile:only-child .title { padding-right: calc(47px + var(--toolbar-width, 92px)); }
 .tile:only-child .close { right: calc(4px + var(--toolbar-width, 92px)); }

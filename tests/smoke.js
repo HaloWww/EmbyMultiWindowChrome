@@ -239,6 +239,7 @@ const {chromium} = require('playwright');
                     failures.push('player.html: per-video titles do not match the loaded movies');
                 }
                 if (await page.locator('#fullscreen').isVisible()) {
+                    await page.mouse.move(50, 2);
                     await page.locator('#fullscreen').click();
                     await page.waitForFunction(() => document.fullscreenElement?.id === 'stage');
                     await page.waitForFunction(() => document.querySelector('#fullscreen').getAttribute('aria-pressed') === 'true');
