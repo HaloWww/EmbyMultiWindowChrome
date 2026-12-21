@@ -45,7 +45,17 @@
       </label>
       <button id="newWindow" type="button" title="选择影片，按住 Shift 新建窗口" aria-label="选择影片">＋</button>
       <button id="nextWindow" type="button" title="新建窗口" aria-label="新建窗口" hidden><svg><use href="#windowIcon"/></svg></button>
+      <button id="quickSettings" type="button" title="播放设置" aria-label="播放设置"><svg><use href="#tune"/></svg></button>
       <button id="fullscreen" type="button" title="全屏" aria-label="全屏" aria-pressed="false">⛶</button>
+    </div>
+    <div id="paneMenu" role="group" aria-label="画面操作" hidden>
+      <strong id="paneName"></strong>
+      <label>循环片段<select id="paneClip" aria-label="切换循环片段"></select></label>
+      <button type="button" data-action="zoom">画面缩放</button>
+      <button type="button" data-action="previous">向前移动</button>
+      <button type="button" data-action="next">向后移动</button>
+      <button type="button" data-action="settings">播放设置</button>
+      <button type="button" data-action="close">关闭此视频</button>
     </div>
     <button id="empty" type="button" tabindex="-1"><svg><use href="#mark"/></svg>选择影片</button>
     <section id="welcome" class="screen" hidden>
@@ -73,8 +83,8 @@
           <input id="search" type="search" placeholder="搜索影片" aria-label="搜索影片" autocomplete="off" enterkeyhint="search">
         </label>
         <button class="icon" type="button" id="openWindow" title="新建窗口" aria-label="新建窗口"><svg><use href="#windowIcon"/></svg><span>新建窗口</span></button>
-        <button class="icon" type="button" id="preferences" aria-label="播放设置"><svg><use href="#tune"/></svg></button>
-        <button class="icon" type="button" id="cancel" aria-label="返回播放" hidden><svg><use href="#closeIcon"/></svg></button>
+        <button class="icon" type="button" id="preferences" title="播放设置" aria-label="播放设置"><svg><use href="#tune"/></svg></button>
+        <button class="icon" type="button" id="cancel" title="取消更改" aria-label="取消更改" hidden><svg><use href="#closeIcon"/></svg></button>
       </header>
       <div id="catalog">
         <div class="filters">
@@ -111,7 +121,7 @@
           <option value="0">关闭（在线循环）</option><option value="64">64 MB</option><option value="128">128 MB</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="4096">4 GB</option>
         </select></label>
         <p id="cacheNote">选中片段后自动缓存，显示「✓ 原片内存」或「✓ 内存」后，循环不再请求视频数据。缓存失败时播放一遍后暂停。关闭画面即释放缓存。</p>
-        <button id="optionsWindow" type="button">打开另一组画面 ↗</button>
+        <button id="optionsWindow" type="button">新建窗口 ↗</button>
         <div class="account"><span id="accountName"></span><button type="button" id="logout">退出登录</button></div>
       </section>
     </div>

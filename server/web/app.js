@@ -83,7 +83,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.4',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.5',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -395,8 +395,12 @@
         }
         $('count').textContent = ids.length + ' / 4';
         $('watch').disabled = !ids.length || Boolean(adding);
+        const playing = player.items();
+        const changed = playing.length !== ids.length || playing.some(slot => !selected.has(slot.item.Id));
         $('watch').querySelector('span').textContent = adding ? '准备中…' :
-            (player.items().length ? '返回播放' : '开始播放');
+            !playing.length ? '开始播放' : changed ? '应用并播放' : '返回播放';
+        $('cancel').title = changed ? '取消更改' : '关闭选片';
+        $('cancel').setAttribute('aria-label', $('cancel').title);
         $('cancel').hidden = !player.items().length;
         $('preferences').disabled = Boolean(adding);
         $('openWindow').disabled = Boolean(adding);
@@ -465,6 +469,7 @@
     }
 
     function openPicker() {
+        closePaneMenu();
         selected.clear();
         for (const {item} of player.items()) selected.set(item.Id, item);
         $('picker').hidden = false;
@@ -528,10 +533,126 @@
         }
     }
 
+    // One transient menu for the whole window. Actions always target its original tile.
+    const grid = $('grid');
+    grid.classList.toggle('pointing', matchMedia('(pointer: fine)').matches);
+    const menu = $('paneMenu');
+    let menuTile = null;
+    function activateTile(tile) {
+        const active = grid.querySelector('.current-pane');
+        if (active === tile) return;
+        active?.classList.remove('current-pane');
+        tile?.classList.add('current-pane');
+    }
+    function refreshPaneButtons() {
+        if (menuTile && !menuTile.isConnected) closePaneMenu();
+        for (const tile of grid.querySelectorAll('.tile')) {
+            if (tile.querySelector('.pane-more')) continue;
+            const more = document.createElement('button');
+            more.type = 'button';
+            more.className = 'pane-more';
+            more.textContent = '⋯';
+            more.title = '更多操作';
+            more.setAttribute('aria-label', '更多操作 · ' + tile.getAttribute('aria-label'));
+            more.setAttribute('aria-controls', menu.id);
+            more.setAttribute('aria-expanded', 'false');
+            more.onclick = () => {
+                if (menuTile === tile) return closePaneMenu(true);
+                const rect = more.getBoundingClientRect();
+                openPaneMenu(tile, rect.right, rect.top, true);
+            };
+            tile.querySelector('.controls').append(more);
+        }
+        // Keep the window action available even before a group fills up.
+        $('nextWindow').hidden = !grid.childElementCount;
+    }
+    function closePaneMenu(restore = false) {
+        if (!menuTile) return;
+        const trigger = menuTile.querySelector('.pane-more');
+        menuTile = null;
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+        if (restore && trigger.isConnected) trigger.focus({preventScroll: true});
+    }
+    function openPaneMenu(tile, x, y, above) {
+        closePaneMenu();
+        activateTile(tile);
+        menuTile = tile;
+        tile.querySelector('.pane-more').setAttribute('aria-expanded', 'true');
+        $('paneName').textContent = tile.getAttribute('aria-label');
+        const source = tile.querySelector('.segments select');
+        const select = $('paneClip');
+        select.replaceChildren(...Array.from(source.options, option => option.cloneNode(true)));
+        select.value = source.value;
+        select.parentElement.hidden = source.disabled;
+        menu.querySelector('[data-action="previous"]').disabled = !tile.previousElementSibling;
+        menu.querySelector('[data-action="next"]').disabled = !tile.nextElementSibling;
+        menu.querySelector('[data-action="zoom"]').disabled = !tile.querySelector('.embyPortraitFitToggle');
+        menu.hidden = false;
+        const left = above ? x - menu.offsetWidth : x;
+        const top = above ? y - menu.offsetHeight - 4 : y;
+        menu.style.left = Math.max(6, Math.min(left, innerWidth - menu.offsetWidth - 6)) + 'px';
+        menu.style.top = Math.max(6, Math.min(top, innerHeight - menu.offsetHeight - 6)) + 'px';
+        menu.scrollTop = 0;
+        menu.querySelector('label:not([hidden]) select, button:enabled')?.focus({preventScroll: true});
+    }
+    $('paneClip').onchange = () => {
+        const source = menuTile?.querySelector('.segments select');
+        if (!source || source.disabled) return closePaneMenu();
+        if (source.value === $('paneClip').value) return closePaneMenu(true);
+        source.value = $('paneClip').value;
+        closePaneMenu(true);
+        if (source.selectedIndex >= 0) source.dispatchEvent(new Event('change', {bubbles: true}));
+    };
+    menu.onclick = event => {
+        const action = event.target.dataset.action;
+        if (!action || !menuTile) return;
+        const tile = menuTile;
+        closePaneMenu(action !== 'close');
+        if (action === 'zoom') {
+            const toggle = tile.querySelector('.embyPortraitFitToggle');
+            if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
+            tile.querySelector('.embyPortraitFitClose')?.focus({preventScroll: true});
+        }
+        if (action === 'close') tile.querySelector('.close').click();
+        if (action === 'settings') $('quickSettings').click();
+        if (action === 'previous' || action === 'next') {
+            tile.querySelector('.drag-handle').dispatchEvent(new KeyboardEvent('keydown', {
+                key: action === 'previous' ? 'ArrowLeft' : 'ArrowRight'
+            }));
+        }
+    };
+    grid.addEventListener('contextmenu', event => {
+        const tile = event.target.closest('.tile');
+        if (!tile || event.shiftKey || event.target.closest('input, select, .embyPortraitFitPanel')) return;
+        event.preventDefault();
+        openPaneMenu(tile, event.clientX, event.clientY, false);
+    });
+    document.addEventListener('pointerdown', event => {
+        if (menuTile && !menu.contains(event.target) &&
+            event.target.closest('.pane-more') !== menuTile.querySelector('.pane-more')) closePaneMenu();
+    }, true);
+    document.addEventListener('focusin', event => {
+        if (menuTile && !menu.contains(event.target) && event.target !== menuTile.querySelector('.pane-more')) closePaneMenu();
+    });
+    window.addEventListener('resize', () => closePaneMenu());
+    for (const name of ['pointermove', 'pointerdown', 'focusin']) {
+        grid.addEventListener(name, event => {
+            if (menuTile || (name === 'pointermove' && (event.buttons || event.pointerType === 'touch'))) return;
+            if (event.pointerType) grid.classList.toggle('pointing', event.pointerType !== 'touch');
+            activateTile(event.target.closest('.tile'));
+        });
+    }
+    grid.addEventListener('pointerleave', event => {
+        if (event.pointerType === 'mouse' && !event.buttons && !menuTile &&
+            !grid.querySelector(':focus-visible')) activateTile(null);
+    });
     function closeOptions() {
         $('options').hidden = true;
         $('picker').inert = false;
-        $('preferences').focus();
+        const inPlayer = $('picker').hidden;
+        $('grid').inert = $('windowTools').inert = !inPlayer;
+        (inPlayer ? $('quickSettings') : $('preferences')).focus();
     }
     function back() {
         if (!$('options').hidden) closeOptions();
@@ -560,15 +681,22 @@
         else openPicker();
     };
     $('cancel').onclick = $('done').onclick = back;
-    $('preferences').onclick = () => {
+    $('quickSettings').onclick = $('preferences').onclick = () => {
+        closePaneMenu();
+        $('grid').inert = $('windowTools').inert = true;
         $('options').hidden = false;
         $('picker').inert = true;
         $('done').focus();
     };
     $('options').onclick = event => { if (event.target === $('options')) closeOptions(); };
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && !document.fullscreenElement && event.target !== $('search')) back();
-        if (!$('picker').hidden || !$('welcome').hidden) event.stopImmediatePropagation();
+        if (event.key === 'Escape' && !$('paneMenu').hidden) {
+            event.preventDefault();
+            closePaneMenu(true);
+            return;
+        }
+        if (event.key === 'Escape' && (!$('options').hidden || !document.fullscreenElement) && event.target !== $('search')) back();
+        if (!$('picker').hidden || !$('welcome').hidden || !$('options').hidden || !menu.hidden) event.stopImmediatePropagation();
     });
     $('defaultMuted').checked = preferences.defaultMuted !== false;
     $('defaultMuted').onchange = () => changeSettings({defaultMuted: $('defaultMuted').checked});
@@ -597,7 +725,7 @@
             {mediaCacheMode: 'off', cacheChoice: true});
     };
     window.addEventListener('multiwindowchange', () => {
-        if (player) $('nextWindow').hidden = player.items().length < 4;
+        refreshPaneButtons();
         if (client && !adding && !player.items().length && $('picker').hidden) openPicker();
     });
     window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

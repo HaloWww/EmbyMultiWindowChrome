@@ -205,13 +205,171 @@ select option { background: #1b222b; }
 /* Keep the video flush with the top. The floating controls handle the top inset. */
 #empty { width: 100%; height: 100%; color: var(--accent); }
 #empty svg { width: 44px; height: 44px; }
-#windowTools {
-    top: calc(5px + env(safe-area-inset-top));
-    right: calc(8px + env(safe-area-inset-right));
-}
-#windowTools button { width: 38px; height: 38px; font-size: 21px; }
+/* Window tools and pane actions overlay the picture in both display modes. */
 #stage { background: black; }
 #grid { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-#stage:has(#fullscreen[hidden]) { --toolbar-width: 48px; }
-.tile:only-child .title { padding-right: calc(47px + var(--toolbar-width, 92px)); }
-.tile:only-child .close { right: calc(4px + var(--toolbar-width, 92px)); }
+#stage.touch-player #windowTools {
+    top: calc(4px + env(safe-area-inset-top));
+    right: 50%;
+    translate: 50% 0;
+    width: max-content;
+    max-width: calc(100% - 12px);
+    gap: 5px;
+}
+#stage #layoutControl { min-width: 0; }
+#stage #windowTools button, #stage .tile :is(.play,.mute,.pane-more,.close,.drag-handle,.embyPortraitFitToggle) {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border: 1px solid #ffffff30;
+    background: #10151cce;
+    color: #fff;
+    border-radius: 50%;
+    line-height: 1;
+}
+#stage #windowTools button, .pane-more { font-size: 21px; }
+#stage .tile .mute[aria-pressed=false], #stage .tile .embyPortraitFitToggle[aria-pressed=true] { color: var(--accent); }
+#stage :is(#windowTools,.tile) :is(button,.layout-control):hover {
+    background: #253834;
+    border-color: var(--accent);
+}
+#stage .tile .close:hover { background: #b73232; border-color: #ffb5a6; }
+#stage .tile .drag-handle { left: 4px; }
+#stage .tile .close { right: 4px; }
+#stage.touch-player .tile .embyPortraitFitTools .embyPortraitFitToggle {
+    top: 4px;
+    left: auto;
+    right: 46px;
+}
+#stage.touch-player #grid[data-layout] .tile:nth-child(n) .title {
+    top: 0;
+    padding: 11px 90px 16px 48px;
+}
+#stage .tile :is(.title,.close,.drag-handle,.embyPortraitFitToggle) {
+    translate: 0 var(--stacked-inset, 0px);
+}
+#stage.touch-player .tile .embyPortraitFitPanel {
+    right: 6px;
+    left: auto;
+    top: calc(5px + var(--stacked-inset, 0px));
+    max-height: calc(100% - 10px - var(--stacked-inset, 0px));
+    max-width: calc(100% - 12px);
+}
+#stage .tile:has(.embyPortraitFitToggle[aria-expanded=true]) :is(.title,.drag-handle,.close,.controls,.embyPortraitFitToggle),
+#stage #grid.pointing .tile:not(.current-pane) :is(.title,.drag-handle,.close,.controls,.embyPortraitFitToggle),
+#stage #grid.pointing .tile:not(.current-pane) .status:is([data-phase="memory-ready"],[data-phase="clip-cache"]) {
+    opacity: 0;
+    pointer-events: none;
+}
+#stage #grid.pointing .tile:not(.current-pane) .controls :is(button,input,select),
+#stage .tile:has(.embyPortraitFitToggle[aria-expanded=true]) .controls :is(button,input,select) {
+    pointer-events: none;
+}
+#stage:has(#paneMenu:not([hidden])) { cursor: auto; }
+#stage:has(.embyPortraitFitToggle[aria-expanded=true]) #windowTools:not(:focus-within),
+#stage:has(#paneMenu:not([hidden])) #windowTools { opacity: 0; pointer-events: none; }
+
+/* Seek on its own row. Never let the native select extend into the seek target. */
+#stage.touch-player .tile .controls {
+    grid-template-areas: "seek seek seek" "transport segments more";
+    grid-template-columns: minmax(0,1fr) minmax(0,32%) 38px;
+    grid-template-rows: 24px 38px;
+    align-items: center;
+    gap: 3px 6px;
+    padding: 12px 7px 5px;
+}
+#stage .tile .pane-more { grid-area: more; }
+#stage .tile .transport { grid-area: transport; gap: 5px; height: 38px; }
+#stage .tile .time { overflow: hidden; text-overflow: ellipsis; margin-left: 3px; white-space: nowrap; max-width: none; }
+#stage .tile .segments { width: 100%; justify-self: end; max-width: 300px; }
+#stage .tile .segments select { height: 36px; padding: 0 23px; font-size: 12px; text-overflow: ellipsis; }
+#stage .tile .segments:has(select:disabled) { display: none; }
+#stage .tile .controls:not(:has(select:enabled)) .transport { grid-column: 1 / 3; }
+#stage .tile .seek { grid-area: seek; height: 24px; }
+#stage .tile .seek input { display: block; height: 24px; }
+@container (max-width: 620px) {
+    #stage .tile .volume { display: none; }
+    #stage .tile .time { font-size: 11px; }
+}
+@container (max-width: 479px) {
+    #stage.touch-player .tile .controls { grid-template-columns: minmax(0,1fr) 38px 38px; }
+    #stage .tile .segments select { color: transparent; padding: 0; width: 38px; height: 38px; }
+    #stage .tile .segments select option { color: white; background: #19222c; }
+    #stage .tile .segments::before { left: 50%; transform: translate(-50%, -50%); font-size: 21px; color: var(--accent); }
+    #stage .tile .segments::after { display: none; }
+}
+@container (max-width: 369px) {
+    #stage .tile .time { display: none; }
+}
+@container (max-width: 207px) or (max-height: 125px) {
+    #stage .tile .segments, #stage .tile .volume, #stage .tile .time { display: none; }
+    #stage.touch-player .tile .controls { grid-template-columns: 1fr 0 38px; gap: 2px; padding: 0 4px 3px; }
+    #stage .tile .transport { gap: 3px; }
+}
+/* Very short tiles still expose zoom, movement, clips and close in More. */
+@container (max-height: 164px) {
+    #stage.touch-player #grid .tile :is(.title,.drag-handle,.close,.embyPortraitFitToggle) { display: none; }
+    #stage.touch-player .tile .embyPortraitFitPanel { top: 4px; max-height: calc(100% - 8px); }
+    #stage.touch-player .tile .controls { padding-top: 0; }
+}
+@container (max-height: 125px) {
+    #stage.touch-player .tile .controls {
+        grid-template-areas: "transport seek more";
+        grid-template-columns: 80px minmax(0,1fr) 38px;
+        grid-template-rows: 38px;
+        gap: 5px;
+    }
+    #stage .tile .controls:not(:has(select:enabled)) .transport { grid-column: 1; }
+}
+@container (max-height: 125px) and (max-width: 225px) {
+    #stage.touch-player .tile .controls {
+        grid-template-columns: 62px minmax(0,1fr) 30px;
+        gap: 3px;
+    }
+    #stage .tile :is(.play,.mute,.pane-more) { width: 30px; height: 30px; }
+    #stage .tile .transport { gap: 2px; }
+}
+@media (max-width: 460px) {
+    #stage #layoutControl span { display: none; }
+    #stage.touch-player #windowTools { gap: 4px; }
+    #picker header { flex-wrap: wrap; }
+    #picker .searchBox { order: 4; flex: 1 0 100%; width: 100%; margin: 2px 0 0; }
+    #openWindow { margin-left: auto; width: 42px; padding: 0; }
+    #openWindow span { display: none; }
+    #watch { white-space: nowrap; }
+    #watch svg { display: none; }
+    #selection button::after { font-size: 12px; width: 14px; line-height: 14px; }
+}
+@media (max-width: 360px) {
+    #count { display: none; }
+    #watch { margin-left: auto; }
+}
+#paneMenu {
+    position: fixed;
+    z-index: 16;
+    width: min(232px, calc(100% - 12px));
+    max-height: calc(100% - 12px);
+    padding: 7px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: #171e27fa;
+    border: 1px solid #ffffff30;
+    border-radius: 16px;
+    box-shadow: 0 8px 32px #0009;
+    cursor: auto;
+}
+#paneMenu :is(strong,button,label,select) {
+    display: block;
+    text-align: left;
+    width: 100%;
+    border-radius: 9px;
+    padding: 9px 12px;
+    font-size: 14px;
+}
+#paneMenu strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--accent); }
+#paneMenu select { background: #293341; padding-inline: 6px; margin-top: 4px; }
+#paneMenu button:enabled:hover { background: #30413f; }
+#paneMenu [data-action="close"] { color: #ffb5a6; }

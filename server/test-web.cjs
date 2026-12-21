@@ -71,7 +71,7 @@ async function run(engine) {
         }, count);
         const blocked = await page.evaluate(() => {
             const selectors = '.embyPortraitFitToggle, .tile .play, .tile .mute, .tile .drag-handle,' +
-                ' .tile .close, .tile .seek input, .tile .segments select:enabled, #windowTools button:not([hidden]), #layoutMode';
+                ' .pane-more, .tile .close, .tile .seek input, .tile .segments select:enabled, #windowTools button:not([hidden]), #layoutMode';
             return [...document.querySelectorAll(selectors)].filter(button => {
                 const r = button.getBoundingClientRect();
                 return !button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
@@ -262,6 +262,20 @@ async function run(engine) {
         await page.locator('.mute').first().tap();
         assert.deepEqual(await page.locator('video').evaluateAll(v => v.map(video => video.muted)), [false, true]);
         await page.locator('.mute').first().tap();
+        await page.tap('#quickSettings');
+        assert.equal(await page.locator('#grid').evaluate(grid => grid.inert), true);
+        await page.tap('#done');
+        assert.equal(await page.locator('#grid').evaluate(grid => grid.inert), false);
+        await page.tap('#newWindow');
+        await film(2).tap();
+        assert.equal(await page.innerText('#watch'), '应用并播放');
+        assert.equal(await page.getAttribute('#cancel', 'aria-label'), '取消更改');
+        await page.setViewportSize({width: 320, height: 360});
+        assert.ok((await page.locator('#search').boundingBox()).width > 150);
+        await page.tap('#cancel');
+        await playing(2);
+        await page.setViewportSize({width: 390, height: 844});
+        await controls();
         await snap('dual');
         await checkFullscreen(2);
         await checkDualZoom();
@@ -320,6 +334,48 @@ async function run(engine) {
         await manual.close();
         await page.bringToFront();
         await playing(4);
+        await controls();
+        if (engine === 'chromium') {
+            for (const index of [0, 1, 2, 3]) {
+                const box = await tiles.nth(index).boundingBox();
+                await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+                await page.waitForFunction(i => [...document.querySelectorAll('.tile .controls')].every(
+                    (controls, n) => getComputedStyle(controls).opacity === (i === n ? '1' : '0')
+                ), index);
+            }
+            await page.mouse.click(620, 102, {button: 'right'});
+            assert.equal(await page.innerText('#paneName'), await tiles.nth(1).getAttribute('aria-label'));
+            await page.click('#paneMenu [data-action=zoom]');
+            await tiles.nth(1).locator('.embyPortraitFitClose').tap();
+            await playing(4);
+        }
+        // Short panes must keep the active targets separate, including on the top row.
+        for (const [width, height] of [[320,360], [320,568], [480,320], [568,320]]) {
+            await page.setViewportSize({width, height});
+            await controls();
+            await page.waitForFunction(() => document.querySelector('#grid').dataset.layout ===
+                (innerHeight > innerWidth ? 'column' : 'grid'));
+            const collisions = await page.evaluate(() => {
+                const targets = [...document.querySelectorAll(
+                    '.tile button,.tile input,.tile select:enabled,#windowTools button,#layoutMode'
+                )].filter(node => node.getBoundingClientRect().width && getComputedStyle(node).pointerEvents !== 'none');
+                return targets.filter(node => {
+                    const r = node.getBoundingClientRect();
+                    return !node.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2)) ||
+                        targets.some(other => {
+                            const b = other.getBoundingClientRect();
+                            return node !== other && Math.min(r.right,b.right) - Math.max(r.left,b.left) > 1 &&
+                                Math.min(r.bottom,b.bottom) - Math.max(r.top,b.top) > 1;
+                        });
+                }).map(node => node.id || node.className || node.parentElement.className);
+            });
+            assert.deepEqual(collisions, [], 'Overlapping controls at ' + width + 'x' + height);
+            await tiles.first().locator('.pane-more').tap();
+            await page.locator('#paneClip').waitFor();
+            await page.tap('#paneMenu [data-action=zoom]');
+            await tiles.first().locator('.embyPortraitFitClose').tap();
+        }
+        await page.setViewportSize({width: 844, height: 390});
         await controls();
         await snap('landscape');
         await checkFullscreen(4);
