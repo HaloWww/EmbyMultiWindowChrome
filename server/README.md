@@ -89,8 +89,10 @@ sudo EMBY_DATA_DIR=/var/lib/emby EMBY_WEB_DIR=/opt/emby-server/system/dashboard-
 在仓库根目录使用 PowerShell，指定 .NET 8 SDK 和 Emby 的 system 目录。编译需要该目录内的 MediaBrowser.Common、MediaBrowser.Model 和 MediaBrowser.Controller 程序集。
 
 ```powershell
-./server/build.ps1 -EmbySystemPath 'C:\Emby\system'
+./server/build.ps1 -EmbySystemPath 'C:\Emby\system' -ExpectedEmbyVersion 4.9.5.0
 ```
+
+建议将可选参数 `-ExpectedEmbyVersion` 设为目标服务器的实际版本。Emby 自动更新可能更换目录里的程序集，构建脚本会在版本不符时停止。
 
 可选参数 `-DotNet` 用于指定 dotnet 可执行文件。发布包写入 `dist`，只分发本插件和网页资源，不打包 Emby 的程序集。HLS.js 许可见发布包中的 HLS-LICENSE.txt。
 

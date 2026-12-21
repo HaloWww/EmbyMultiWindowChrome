@@ -1,14 +1,21 @@
 param(
     [Parameter(Mandatory)][string]$EmbySystemPath,
-    [string]$DotNet = 'dotnet'
+    [string]$DotNet = 'dotnet',
+    [version]$ExpectedEmbyVersion
 )
 $ErrorActionPreference = 'Stop'
 $system = (Resolve-Path -LiteralPath $EmbySystemPath).Path
+$referenceVersion = $ExpectedEmbyVersion
 foreach ($assembly in 'MediaBrowser.Common.dll', 'MediaBrowser.Model.dll', 'MediaBrowser.Controller.dll') {
-    if (-not (Test-Path -LiteralPath (Join-Path $system $assembly))) { throw "Missing $assembly in $system" }
+    $path = Join-Path $system $assembly
+    if (-not (Test-Path -LiteralPath $path)) { throw "Missing $assembly in $system" }
+    $actual = [Reflection.AssemblyName]::GetAssemblyName($path).Version
+    if (-not $referenceVersion) { $referenceVersion = $actual }
+    if ($actual -ne $referenceVersion) { throw "$assembly is $actual, expected $referenceVersion in $system" }
 }
+Write-Host "Building against Emby $referenceVersion"
 $project = Join-Path $PSScriptRoot 'Emby.Plugins.MultiWindow.csproj'
-& $DotNet build $project -c Release "-p:EmbySystemPath=$system" --nologo
+& $DotNet build $project -c Release "-p:EmbySystemPath=$system" --nologo --no-incremental
 if ($LASTEXITCODE -ne 0) { throw 'Plugin build failed.' }
 
 $version = ([xml](Get-Content -LiteralPath $project -Raw)).Project.PropertyGroup.Version -replace '\.0$', ''
