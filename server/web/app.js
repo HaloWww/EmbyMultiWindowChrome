@@ -8,7 +8,7 @@
     const defaults = {
         controlsIdleSeconds: 2.5, previewWidth: 240, mediaCacheMode: 'memory', defaultMuted: true,
         mediaCacheLimitMb: defaultCacheMb, cacheTotalMb: 2048, cacheParallel: 2,
-        cacheShrink: true, cacheDetails: true, deviceGuard: true, deviceMb: 0
+        cacheShrink: true, cacheStrategy: 'read', cacheDetails: true, deviceGuard: true, deviceMb: 0
     };
     function read(key, persistent = true) {
         try {
@@ -37,7 +37,7 @@
     }
     const preferences = {...defaults, ...savedSettings};
     const budget = window.MultiWindowCache;
-    const cacheKeys = ['cacheTotalMb', 'cacheParallel', 'cacheShrink', 'cacheDetails', 'deviceGuard', 'deviceMb'];
+    const cacheKeys = ['cacheTotalMb', 'cacheParallel', 'cacheShrink', 'cacheStrategy', 'cacheDetails', 'deviceGuard', 'deviceMb'];
     function syncBudget() {
         for (const key of cacheKeys) {
             const control = $(key);
@@ -45,7 +45,7 @@
             else {
                 control.value = preferences[key];
                 if (!control.value) control.value = defaults[key];
-                preferences[key] = Number(control.value);
+                preferences[key] = key === 'cacheStrategy' ? control.value : Number(control.value);
             }
         }
         budget.configure(preferences);
@@ -53,7 +53,7 @@
     syncBudget();
     for (const key of cacheKeys) {
         const control = $(key);
-        control.onchange = () => changeSettings({[key]: control.type === 'checkbox' ? control.checked : Number(control.value)});
+        control.onchange = () => changeSettings({[key]: control.type === 'checkbox' ? control.checked : key === 'cacheStrategy' ? control.value : Number(control.value)});
     }
     $('cleanCache').onclick = () => {
         budget.clean();
@@ -62,7 +62,7 @@
     function applySettings(values) {
         Object.assign(preferences, values);
         if (cacheKeys.some(key => key in values)) syncBudget();
-        if (values.cacheShrink || values.cacheTotalMb) window.EmbyMultiWindowPlayer?.compact(false);
+        if (values.cacheShrink || values.cacheTotalMb || values.cacheStrategy) window.EmbyMultiWindowPlayer?.compact(false);
         const changes = {};
         for (const [key, newValue] of Object.entries(values)) changes[key] = {newValue};
         listeners.forEach(listener => listener(changes, 'sync'));
@@ -111,7 +111,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.8',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.9',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -671,6 +671,20 @@
     const grid = $('grid');
     grid.classList.toggle('pointing', matchMedia('(pointer: fine)').matches);
     const menu = $('paneMenu');
+    const tools = $('windowTools');
+    function alignTools() {
+        const pane = grid.firstElementChild;
+        if (!pane) return;
+        const width = tools.offsetWidth;
+        $('stage').style.setProperty('--tools-width', width + 18 + 'px');
+        $('stage').classList.toggle('inline-tools', pane.clientWidth >= width + 242);
+    }
+    const toolSize = new ResizeObserver(alignTools);
+    toolSize.observe(tools);
+    toolSize.observe(grid);
+    new MutationObserver(alignTools).observe(grid, {
+        childList: true, attributes: true, attributeFilter: ['data-layout', 'style']
+    });
     let menuTile = null;
     function activateTile(tile) {
         const active = grid.querySelector('.current-pane');

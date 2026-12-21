@@ -77,21 +77,59 @@ var EmbyOriginalClip = (function () {
 
     // Request explicit, bounded ranges. A proxy ignoring Range must never
     // cause an entire movie to be buffered as a fallback.
-    function reader(url, signal) {
+    function reader(url, signal, pool, indexBudget, beforeFetch) {
         // A compacted clip must be independent of its parent Blob. Copy only
         // selected bytes, never retain a slice referencing the whole source.
         const local = typeof Blob !== 'undefined' && url instanceof Blob;
-        let total = local ? url.size : undefined, etag, prefix;
-        async function read(start, length) {
+        let total = local ? url.size : pool?.size, etag = pool?.etag, prefix;
+        async function range(start, length, media) {
+            if (!pool) return fetchRange(start, length);
+            const parts = [];
+            const end = start + length;
+            for (let pos = start; pos < end;) {
+                if (signal?.aborted) throw new DOMException('取消读取', 'AbortError');
+                const found = pool.entries.find(r => r.start <= pos && pos < r.end);
+                let bytes;
+                if (found) {
+                    const stop = Math.min(end, found.end);
+                    bytes = new Uint8Array(await found.blob.slice(pos - found.start, stop - found.start).arrayBuffer());
+                    pool.saved += bytes.length;
+                } else {
+                    let stop = end;
+                    for (const r of pool.entries) if (r.start > pos) stop = Math.min(stop, r.start);
+                    bytes = await fetchRange(pos, stop - pos);
+                    if (signal?.aborted) throw new DOMException('取消读取', 'AbortError');
+                    pool.size = total;
+                    pool.etag = etag;
+                    if (!media || pool.media + bytes.length <= 24 * MiB) {
+                        const blob = new Blob([bytes]);
+                        pool.entries.push({start: pos, end: pos + bytes.length, blob, media});
+                        if (media) pool.media += bytes.length;
+                        else pool.index += bytes.length;
+                        // Reuse the exact immutable part in the output MP4.
+                        if (!parts.length && pos + bytes.length === end) bytes.part = blob;
+                    }
+                }
+                parts.push(bytes);
+                pos += bytes.length;
+                if (pos >= total) break;
+            }
+            return parts.length === 1 ? parts[0] : join(...parts);
+        }
+        async function read(start, length, media = false) {
             check(length > 0 && start >= 0 && (!total || start + length <= total));
             // A tail-indexed MP4 may already have its first media samples in
             // the header probe. Do not request those bytes a second time.
             if (prefix && start < prefix.length) {
                 const known = prefix.subarray(start, start + length);
-                return known.length === length ? known : join(known, await read(prefix.length, length - known.length));
+                return known.length === length ? known : join(known, await read(prefix.length, length - known.length, media));
             }
             if (signal?.aborted) throw new DOMException('取消读取', 'AbortError');
             if (local) return new Uint8Array(await url.slice(start, start + length).arrayBuffer());
+            return range(start, length, media);
+        }
+        async function fetchRange(start, length) {
+            if (beforeFetch) await beforeFetch();
             const response = await fetch(url, {
                 headers: {Range: 'bytes=' + start + '-' + (start + length - 1)},
                 signal, credentials: 'omit', cache: 'no-store', maxResponseBytes: length
@@ -133,7 +171,7 @@ var EmbyOriginalClip = (function () {
         }
 
         async function index(limit) {
-            prefix = await read(0, Math.min(16384, limit));
+            prefix = await read(0, Math.min(16384, limit, total || Infinity));
             let ftyp, moov;
             const media = [];
             // Skip mdat by its declared size, including 64-bit movie files
@@ -150,6 +188,7 @@ var EmbyOriginalClip = (function () {
                 const {type, length, skip} = header(buf, total - pos);
                 if (type === 'ftyp' || type === 'moov') {
                     check(length <= Math.min(limit, type === 'moov' ? MAX_INDEX : 4096));
+                    if (type === 'moov' && indexBudget) await indexBudget(length);
                     const raw = buf.length >= length ? buf.subarray(0, length) :
                         join(buf, await read(pos + buf.length, length - buf.length));
                     if (type === 'ftyp') ftyp = raw;
@@ -460,9 +499,9 @@ var EmbyOriginalClip = (function () {
             box('stco', words(0, chunks.length), offsets)];
     }
 
-    async function create({url, start, end, limit, signal, progress, reserve, currentLimit}) {
+    async function create({url, start, end, limit, signal, progress, reserve, currentLimit, pool, indexBudget, beforeFetch}) {
         check(Number.isSafeInteger(limit) && limit > 0 && start >= 0 && end > start);
-        const file = reader(url, signal);
+        const file = reader(url, signal, pool, indexBudget, beforeFetch);
         const {ftyp, moov, media} = await file.index(limit);
         const movie = clock(moov.mvhd);
         const duration = movie.duration / movie.scale;
@@ -500,8 +539,8 @@ var EmbyOriginalClip = (function () {
             for (let pos = range.start; pos < range.end;) {
                 if (signal?.aborted) throw new DOMException('取消缓存', 'AbortError');
                 if (currentLimit && size > currentLimit()) throw new RangeError('原片超过单画面缓存上限');
-                const bytes = await file.read(pos, Math.min(8 * MiB, range.end - pos));
-                parts.push(new Blob([bytes]));
+                const bytes = await file.read(pos, Math.min(8 * MiB, range.end - pos), true);
+                parts.push(bytes.part || new Blob([bytes]));
                 pos += bytes.length;
                 loaded += bytes.length;
                 if (progress) progress(loaded, length);

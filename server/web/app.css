@@ -219,12 +219,37 @@ select option { background: #1b222b; }
 #stage { background: black; }
 #grid { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 #stage.touch-player #windowTools {
-    top: calc(4px + env(safe-area-inset-top));
+    top: calc(6px + env(safe-area-inset-top));
     right: 50%;
     translate: 50% 0;
     width: max-content;
     max-width: calc(100% - 12px);
-    gap: 5px;
+    gap: 2px;
+    padding: 3px;
+    background: rgb(13 17 23 / 68%);
+    backdrop-filter: blur(12px);
+    box-shadow: inset 0 0 0 1px #ffffff29, 0 2px 8px #0002;
+    border-radius: 24px;
+}
+#stage.touch-player #windowTools :is(button, .layout-control) {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+}
+#stage.touch-player #windowTools :is(button, .layout-control):hover { background: #ffffff24; }
+#stage.touch-player #windowTools :focus-visible { outline-offset: -3px; }
+#stage.touch-player #layoutControl { padding: 0 8px 0 12px; gap: 6px; }
+#stage.touch-player #layoutControl span { color: #ffffffbd; }
+#stage.touch-player #layoutControl::after {
+    content: "";
+    height: 16px;
+    border-right: 1px solid #ffffff45;
+    margin-right: -7px;
+}
+#stage.touch-player #grid .tile:first-child,
+#stage.touch-player #grid[data-layout="grid"] .tile:nth-child(2) {
+    --stacked-inset: calc(52px + env(safe-area-inset-top));
 }
 #stage #layoutControl { min-width: 0; }
 #stage #windowTools button, #stage .tile :is(.play,.mute,.pane-more,.close,.drag-handle,.embyPortraitFitToggle) {
@@ -247,16 +272,41 @@ select option { background: #1b222b; }
     border-color: var(--accent);
 }
 #stage .tile .close:hover { background: #b73232; border-color: #ffb5a6; }
-#stage .tile .drag-handle { left: 4px; }
-#stage .tile .close { right: 4px; }
+#stage .tile .drag-handle { left: 9px; top: 9px; }
+#stage .tile .close { right: 9px; top: 9px; }
 #stage.touch-player .tile .embyPortraitFitTools .embyPortraitFitToggle {
-    top: 4px;
+    top: 9px;
     left: auto;
-    right: 46px;
+    right: 53px;
 }
-#stage.touch-player #grid[data-layout] .tile:nth-child(n) .title {
-    top: 0;
-    padding: 11px 90px 16px 48px;
+/* Match the specificity of the legacy player title in both layouts. */
+body[data-multi-window=web] #stage.touch-player #grid[data-layout] .tile:nth-child(n) .title {
+    inset: 12px auto auto 54px;
+    width: max-content;
+    max-width: max(0px, 100% - 154px - var(--title-reserve, 0px));
+    padding: 6px 11px;
+    font: 500 13px/20px system-ui, "Microsoft YaHei", sans-serif;
+    border-radius: 16px;
+    background: rgb(12 16 21 / 48%);
+    text-shadow: 0 1px 3px #0009;
+}
+@container (width < 225px) {
+    #stage.touch-player #grid .tile .title { display: none; }
+}
+/* Keep a single row when the rightmost pane has space. The reservation
+   affects the text label only. The media and all hit targets stay fixed. */
+#stage.touch-player.inline-tools #windowTools {
+    right: calc(103px + env(safe-area-inset-right));
+    translate: none;
+}
+#stage.touch-player.inline-tools #grid .tile:first-child,
+#stage.touch-player.inline-tools #grid[data-layout="grid"] .tile:nth-child(2) {
+    --stacked-inset: env(safe-area-inset-top);
+}
+#stage.inline-tools:not(.toolbar-away) #grid[data-layout="column"] .tile:first-child,
+#stage.inline-tools:not(.toolbar-away) #grid[data-layout="grid"] .tile:nth-child(2),
+#stage.inline-tools:not(.toolbar-away) #grid .tile:only-child {
+    --title-reserve: var(--tools-width, 300px);
 }
 #stage .tile :is(.title,.close,.drag-handle,.embyPortraitFitToggle) {
     translate: 0 var(--stacked-inset, 0px);

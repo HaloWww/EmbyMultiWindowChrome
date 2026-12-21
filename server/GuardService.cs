@@ -13,12 +13,14 @@ public sealed class GuardRequest
 {
     public string Action { get; set; } = "status";
     public string? Ticket { get; set; }
+    public string[]? Tickets { get; set; }
     public string? Kind { get; set; }
     public GuardPolicy? Settings { get; set; }
 }
 
 public sealed class GuardResult
 {
+    public string? Scope { get; set; }
     public bool Granted { get; set; }
     public int Level { get; set; }
     public int Delay { get; set; }
@@ -38,6 +40,7 @@ public sealed class GuardResult
 public sealed class GuardService : BaseApiService
 {
     private static readonly MemoryGuard Scheduler = new();
+    private static readonly Dictionary<string, string> Scopes = new();
     private static GuardPolicy? policy;
     private static MemorySample? memory;
     private static long sampled;
@@ -67,7 +70,9 @@ public sealed class GuardService : BaseApiService
         var uid = auth.GetAuthorizationInfo(Request).UserId;
         var admin = uid > 0 && users.GetUserById(uid)?.Policy.IsAdministrator == true;
         object? Error(int code) { Request.Response.StatusCode = code; return null; }
-        if (request.Action is not ("status" or "save" or "acquire" or "release")) return Error(400);
+        if (request.Action is not ("status" or "save" or "acquire" or "release" or "close")) return Error(400);
+        if (request.Action == "close" && (request.Tickets is not { Length: >= 1 and <= 32 } ||
+            request.Tickets.Any(t => !Guid.TryParseExact(t, "N", out _)))) return Error(400);
         if (request.Action is "acquire" or "release" && !Guid.TryParseExact(request.Ticket, "N", out _)) return Error(400);
         if (request.Action == "acquire" && request.Kind is not ("direct" or "cache" or "stream" or "both")) return Error(400);
         lock (Scheduler)
@@ -89,11 +94,22 @@ public sealed class GuardService : BaseApiService
             }
             Scheduler.Update(policy, memory, now);
             var key = uid + "/" + request.Ticket;
+            if (request.Action == "close")
+                foreach (var id in request.Tickets!) Scheduler.Release(uid + "/" + id);
             if (request.Action == "release") Scheduler.Release(key);
             var result = new GuardResult {
                 Granted = request.Action != "acquire" || Scheduler.Admit(policy, key, request.Kind!, now),
                 Level = Scheduler.Level, Delay = Scheduler.Delay, Monitored = memory.Available >= 0
             };
+            // Unpredictable worker namespace per logged-in user, valid for
+            // this server lifetime. Never pass an Emby token to the worker.
+            if (uid > 0 && request.Action is "status" or "acquire")
+            {
+                var identity = uid.ToString();
+                if (!Scopes.TryGetValue(identity, out var scope))
+                    Scopes[identity] = scope = Guid.NewGuid().ToString("N");
+                result.Scope = scope;
+            }
             if (admin && request.Action is "status" or "save")
             {
                 result.Settings = policy;

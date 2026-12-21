@@ -151,6 +151,7 @@
           <strong id="cacheTotal"></strong>
           <progress id="cacheMeter" aria-label="已用和预留缓存"></progress>
           <p id="cacheStatus"></p>
+          <p id="cacheExtra" style="white-space:pre-line"></p>
           <div id="cacheRows"></div>
           <label>跨窗口总上限<select id="cacheTotalMb">
             <option value="64">64 MiB</option><option value="128">128 MiB</option><option value="256">256 MiB</option>
@@ -162,6 +163,11 @@
           </select></label>
           <label>同时缓存路数<select id="cacheParallel">
             <option value="1">1 路</option><option value="2">2 路</option><option value="3">3 路</option><option value="4">4 路</option>
+          </select></label>
+          <label>缓存策略<select id="cacheStrategy">
+            <option value="read">减少硬盘读取优先</option>
+            <option value="balanced">均衡</option>
+            <option value="lean">低内存优先</option>
           </select></label>
           <label>自动缩减过大缓存<input type="checkbox" id="cacheShrink"></label>
           <label>显示各窗口用量<input type="checkbox" id="cacheDetails"></label>

@@ -162,6 +162,8 @@
         item.RunTimeTicks = source.RunTimeTicks || item.RunTimeTicks;
         item.Chapters = source.Chapters?.length ? source.Chapters : item.Chapters;
         return {
+            cacheIdentity: JSON.stringify([location.pathname, client.userId, id, source.Id, source.ETag,
+                item.Etag || item.ETag, source.Size, source.RunTimeTicks, source.DateModified || item.DateModified]),
             requestId, item, mediaSource: source, stream, directStream, cacheStream, extraWindow: client.extraWindow,
             fallbackStream: directStream ? cacheStream : null,
             startPositionTicks: Math.max(0, Number(item.UserData?.PlaybackPositionTicks) || 0),

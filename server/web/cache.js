@@ -1,94 +1,199 @@
-// Only opaque ticket numbers and byte counts cross windows. No stream URLs,
-// titles, account identifiers or video bytes are sent to the coordinator.
+// Immutable original MP4 Blobs may be shared within one authenticated
+// account and source version. No stream URLs or access tokens enter the worker.
 (() => {
     'use strict';
     const MiB = 1024 * 1024;
+    // A dormant worker may not collect posted Blob handles for a long time.
+    // Keep only accounting records here. Transfer a channel, never the media.
     function coordinator() {
         const windows = new Set();
         let sequence = 0, order = 0, limit = 2048 * MiB, parallel = 2;
-        let device = Infinity, configured = limit;
+        let device = Infinity, configured = limit, hits = 0, saved = 0;
         const decoded = () => Array.from(windows).reduce((sum, w) =>
             sum + [...w.costs.values()].reduce((a, b) => a + b, 0), 0);
+        const all = () => Array.from(windows, w => [...w.jobs.values()]).flat();
+        const post = (j, type, extra) => j.owner.port.postMessage({type, id: j.id, ...extra});
+        function cancel(j) {
+            j.owner.jobs.delete(j.id);
+            post(j, 'cancel');
+        }
+        function account(jobs) {
+            const seen = new Set();
+            let used = 0, reserved = 0, index = 0, temp = 0, idle = 0;
+            for (const j of jobs) {
+                if (j.clip && seen.has(j.clip)) continue;
+                if (j.clip) seen.add(j.clip);
+                index += j.index || 0;
+                temp += j.temp || 0;
+                idle += j.carry || 0;
+                if (j.state !== 'waiting') {
+                    reserved += j.bytes;
+                    used += (j.clip || j.state === 'ready') ? j.bytes : j.loaded || 0;
+                }
+            }
+            return {used, index, temp, idle, reserved: reserved + index + temp + idle};
+        }
+        function hit(bytes) { hits++; saved += bytes; }
+        function workspace(j, m) {
+            const jobs = all();
+            const compact = j.state === 'ready' && !m.finish;
+            if (compact && jobs.some(t => t !== j && t.compacting)) {
+                j.queuedWork = m;
+                return;
+            }
+            const needed = m.index + m.temp - (j.index || 0) - (j.temp || 0);
+            const shared = j.clip && jobs.some(t => t !== j && t.clip === j.clip);
+            const ok = m.finish || ((!compact || !shared) &&
+                (needed <= 0 || account(jobs).reserved + needed <= limit));
+            if (ok) {
+                j.index = m.index;
+                j.temp = m.temp;
+                j.compacting = compact;
+            }
+            post(j, 'work', {ok});
+        }
         function dispatch() {
             const buffers = decoded();
             limit = Math.min(configured, Math.max(0, device - buffers));
-            const jobs = Array.from(windows, w => [...w.jobs.values()]).flat();
-            let reserved = jobs.reduce((sum, j) => sum + (j.state === 'waiting' ? 0 : j.bytes), 0);
+            let jobs = all();
+            for (const j of jobs) {
+                if (!j.queuedWork || j.owner.sleeping || jobs.some(t => t.compacting)) continue;
+                const request = j.queuedWork;
+                j.queuedWork = null;
+                workspace(j, request);
+            }
+            let {reserved} = account(jobs);
             let active = jobs.filter(j => j.state === 'loading').length;
-            for (const j of jobs.filter(j => j.state === 'waiting').sort((a,b) => a.order - b.order)) {
-                if (active >= parallel) break;
-                if (reserved + j.bytes > limit) {
-                    // HLS length is unknown. Wait for existing downloads to settle
-                    // before granting a smaller allowance from remaining space.
+            const producers = new Set(jobs.filter(j => j.key && !j.owner.sleeping && (j.state === 'loading' || j.planned || j.compacting)).map(j => j.key));
+            const waiting = jobs.filter(j => j.state === 'waiting').sort((a,b) => a.order - b.order);
+            for (const j of waiting) {
+                if (j.owner.sleeping) continue;
+                if (j.key && !j.planned) {
+                    const match = jobs.find(t => t.clip && t.state === 'ready' && !t.compacting &&
+                        !t.owner.sleeping && t.key === j.key && t.bytes <= j.cap && !j.failed?.has(t));
+                    if (match) {
+                        j.clip = match.clip;
+                        j.state = 'sharing';
+                        j.source = match;
+                        j.bytes = match.bytes;
+                        reserved -= j.carry;
+                        j.carry = 0;
+                        const channel = new MessageChannel();
+                        j.owner.port.postMessage({type: 'receive', id: j.id, bytes: j.bytes,
+                            port: channel.port1}, [channel.port1]);
+                        match.owner.port.postMessage({type: 'provide', id: match.id,
+                            port: channel.port2}, [channel.port2]);
+                        continue;
+                    }
+                    if (producers.has(j.key)) continue;
+                }
+                if (j.probe && limit < 65536) { cancel(j); continue; }
+                if (active >= parallel) continue;
+                const initial = j.probe ? 65536 : 0;
+                const scratch = j.planned ? Math.min(j.bytes, 8 * MiB) : 0;
+                if (reserved + j.bytes + initial + scratch > limit) {
                     if (!j.flexible || active || limit - reserved < 16 * MiB) continue;
                     j.bytes = limit - reserved;
                 }
-                reserved += j.bytes;
+                if (j.key) producers.add(j.key);
+                reserved += j.bytes + initial + scratch;
+                j.index += initial;
+                j.temp = scratch;
                 active++;
                 j.state = 'loading';
-                j.owner.port.postMessage({type: 'grant', id: j.id, bytes: j.bytes});
+                post(j, 'grant', {bytes: j.bytes});
             }
+            jobs = all();
             const rows = [];
-            for (const w of windows) {
-                for (const pane of w.panes) {
-                    const j = w.jobs.get(pane.id);
-                    rows.push({window: w.number, pane: pane.index, state: j?.serverWait ? 'server' : j?.state || 'online',
-                        bytes: j?.state === 'ready' ? j.bytes : j?.loaded || 0});
-                }
+            for (const w of windows) for (const pane of w.panes) {
+                const j = w.jobs.get(pane.id);
+                rows.push({window: w.number, pane: pane.index, state: j?.serverWait ? 'server' : j?.state || 'online',
+                    bytes: j?.state === 'ready' ? j.bytes : j?.loaded || 0});
             }
             const server = jobs.filter(j => j.serverWait).length;
+            const summary = account(jobs);
+            const blocked = jobs.some(j => j.state === 'waiting' &&
+                j.bytes + (j.probe ? 65536 : j.planned ? Math.min(j.bytes, 8 * MiB) : 0) +
+                summary.reserved > limit);
             for (const w of windows) w.port.postMessage({type: 'snapshot', number: w.number, rows,
-                reserved, active: active - server, buffers, device, server, waiting: jobs.filter(j => j.state === 'waiting').length, limit});
+                ...summary, active: active - server, buffers, device, server, hits, saved, blocked,
+                sleeping: [...windows].filter(t => t.sleeping).length,
+                waiting: jobs.filter(j => j.state === 'waiting').length, limit});
         }
         function connect(port) {
             const w = {port, number: ++sequence, jobs: new Map(), costs: new Map(), panes: [], seen: Date.now()};
             windows.add(w);
+            function close() {
+                if (!windows.delete(w)) return;
+                w.jobs.clear();
+                w.costs.clear();
+                port.close();
+                dispatch();
+            }
+            port.addEventListener?.('close', close);
             port.onmessage = ({data: m}) => {
+                if (!windows.has(w)) return;
                 w.seen = Date.now();
-                const revived = !windows.has(w);
-                windows.add(w);
+                const revived = w.sleeping;
+                w.sleeping = false;
                 const j = w.jobs.get(m.id);
                 switch (m.type) {
-                case 'config':
+                case 'config': {
                     configured = m.limit;
                     device = m.device || Infinity;
                     limit = Math.min(configured, Math.max(0, device - decoded()));
                     parallel = m.parallel;
-                    // Don't evict a playing clip. Stop unfinished jobs first.
-                    let total = 0;
-                    for (const other of windows) for (const job of other.jobs.values()) {
-                        if (job.state !== 'waiting') total += job.bytes;
-                    }
-                    for (const other of windows) for (const job of [...other.jobs.values()].reverse()) {
-                        if (job.state === 'ready') continue;
-                        if (job.bytes > limit || (total > limit && job.state === 'loading' && job.bytes)) {
-                            if (job.state === 'loading') total -= job.bytes;
-                            other.jobs.delete(job.id);
-                            other.port.postMessage({type: 'cancel', id: job.id});
-                        }
+                    for (const t of all().reverse()) {
+                        if (t.state === 'ready') continue;
+                        if (t.bytes + t.index + t.carry > limit || (account(all()).reserved > limit &&
+                            (t.state === 'loading' || t.index || t.carry))) cancel(t);
                     }
                     break;
+                }
                 case 'open': {
-                    let allocated = 0;
-                    for (const other of windows) for (const t of other.jobs.values()) {
-                        if (t.state !== 'waiting') allocated += t.bytes;
-                    }
-                    const ok = decoded() + m.cost + Math.max(64 * MiB, allocated) <= device;
+                    const ok = decoded() + m.cost + Math.max(64 * MiB, account(all()).reserved) <= device;
                     if (ok) w.costs.set(m.id, m.cost);
                     port.postMessage({type: 'admission', id: m.id, ok});
                     break;
                 }
                 case 'drop': w.costs.delete(m.id); break;
                 case 'panes': w.panes = m.panes; break;
-                case 'request':
-                    if (m.bytes > limit) {
-                        w.jobs.delete(m.id);
-                        port.postMessage({type: 'cancel', id: m.id});
-                    } else {
-                        w.jobs.set(m.id, {owner: w, id: m.id, bytes: m.bytes,
-                            flexible: m.flexible, state: 'waiting', order: ++order, loaded: 0});
+                case 'request': {
+                    if (m.previous) w.jobs.delete(m.previous);
+                    const t = {owner: w, id: m.id, bytes: m.bytes, key: m.key || j?.key, cap: m.cap,
+                        flexible: m.flexible, state: 'waiting', order: ++order, loaded: 0,
+                        probe: m.probe, planned: j?.probe && m.bytes > 0,
+                        index: j?.index || 0, carry: m.carry || 0};
+                    w.jobs.set(t.id, t);
+                    const overhead = (t.probe ? 65536 : 0) + (t.planned ? Math.min(t.bytes, 8 * MiB) : 0);
+                    if (t.carry && (account(all()).reserved + t.bytes + overhead > limit)) {
+                        t.carry = 0;
+                        post(t, 'discard');
+                    }
+                    if (t.bytes + t.index + overhead > limit && !(t.probe && t.key)) cancel(t);
+                    // Do not let multiple waiting indexes deadlock each other.
+                    // If even releasing every playing clip would not help,
+                    // retire the newest plan rather than retain it forever.
+                    else if (t.planned) {
+                        const plans = all().filter(q => q.state === 'waiting' && q.planned);
+                        const held = plans.reduce((n, q) => n + q.index + q.carry, 0);
+                        if (plans.every(q => q.bytes + Math.min(q.bytes, 8 * MiB) + held > limit)) cancel(t);
                     }
                     break;
+                }
+                case 'work': {
+                    if (!j) { port.postMessage({type: 'work', id: m.id, ok: false}); return; }
+                    workspace(j, m);
+                    break;
+                }
+                case 'retry':
+                    if (!j || j.state !== 'sharing') return;
+                    (j.failed ||= new Set()).add(j.source);
+                    j.clip = j.source = null;
+                    j.state = 'waiting';
+                    j.bytes = 0;
+                    break;
+                case 'hit': hit(m.bytes); break;
                 case 'server':
                     if (!j || j.state !== 'loading' || !!j.serverWait === m.waiting) return;
                     j.serverWait = m.waiting;
@@ -98,28 +203,31 @@
                     j.loaded = m.bytes;
                     break;
                 case 'ready':
-                    // A limit change may have cancelled this ticket while the
-                    // completion message was already in flight. Account for it
-                    // until the pane explicitly releases it.
-                    w.jobs.set(m.id, {owner: w, id: m.id, state: 'ready', bytes: m.bytes});
+                    if (j?.state === 'sharing') hit(m.bytes);
+                    w.jobs.set(m.id, {owner: w, id: m.id, state: 'ready', bytes: m.bytes,
+                        index: m.index || 0, key: m.key || j?.key,
+                        clip: m.share ? (j?.state === 'sharing' ? j.clip : {}) : null});
                     break;
                 case 'release': w.jobs.delete(m.id); break;
                 case 'clean':
                     for (const other of windows) other.port.postMessage({type: 'clean'});
                     return;
-                case 'close': windows.delete(w); w.jobs.clear(); port.close(); break;
+                case 'close': close(); return;
                 case 'alive': if (!revived) return; break;
                 default: return;
                 }
                 dispatch();
             };
         }
-        // Normal exit releases immediately. A crashed tab cannot send pagehide.
+        // A frozen renderer still owns its Blobs. Never lend the same bytes
+        // twice. Explicit pagehide and the port close event reclaim the owner.
         setInterval(() => {
-            for (const w of windows) if (Date.now() - w.seen > 180000) {
-                windows.delete(w);
-                dispatch();
+            let changed = false;
+            for (const w of windows) if (!w.sleeping && Date.now() - w.seen > 180000) {
+                w.sleeping = true;
+                changed = true;
             }
+            if (changed) dispatch();
         }, 30000);
         return connect;
     }
@@ -134,14 +242,18 @@
     const send = message => port.postMessage(message);
     const text = bytes => bytes >= 1024 * MiB ? (bytes / (1024 * MiB)).toFixed(2) + ' GiB' :
         (bytes / MiB).toFixed(1) + ' MiB';
-    const labels = {online: '未缓存', server: '等待 NAS', waiting: '排队', loading: '正在缓存', ready: '已缓存'};
+    const labels = {online: '未缓存', server: '等待 NAS', sharing: '正在复用', waiting: '排队', loading: '正在缓存', ready: '已缓存'};
     function render() {
         if (!snapshot || !policy) return;
         const {number, rows, reserved, active, waiting, limit} = snapshot;
         document.getElementById('deviceStatus').textContent = '解码及缓冲预留 ' + text(snapshot.buffers) +
             (Number.isFinite(snapshot.device) ? ' · 设备预算 ' + text(snapshot.device) : ' · 设备保护已关闭') +
             (heapHigh() ? ' · 脚本内存紧张' : '');
-        const used = rows.reduce((n, row) => n + row.bytes, 0);
+        const {used, index, temp, idle, saved, hits, sleeping} = snapshot;
+        document.getElementById('cacheExtra').textContent =
+            '索引预留 ' + text(index) + ' · 临时 ' + text(temp) + ' · 待复用 ' + text(idle) +
+            '\n复用 ' + hits + ' 次 · 约节省 ' + text(saved) +
+            (sleeping ? ' · 保留 ' + sleeping + ' 个休眠窗口的额度' : '');
         document.getElementById('cacheTotal').textContent = text(used) + ' / ' + text(limit);
         const meter = document.getElementById('cacheMeter');
         meter.max = Math.max(1, limit);
@@ -179,10 +291,45 @@
                 claim?.resolve(m.ok);
                 return;
             }
-            if (m.type === 'snapshot') { snapshot = m; render(); }
+            if (m.type === 'snapshot') {
+                const before = pressure();
+                snapshot = m;
+                render();
+                if (!before && pressure()) window.EmbyMultiWindowPlayer?.compact(false);
+            }
+            if (m.type === 'discard' && job) job.discard?.();
+            if (m.type === 'work' && job) job.workDone?.(m.ok);
+            if (m.type === 'provide') {
+                try { m.port.postMessage(job?.clip || null); } finally { m.port.close(); }
+            }
+            if (m.type === 'receive') {
+                if (!job) { m.port.close(); return; }
+                job.discard?.();
+                const timer = setTimeout(() => finish(null), 3000);
+                function finish(clip) {
+                    if (!job.stopTransfer) return;
+                    job.stopTransfer();
+                    if (clip?.blob?.size !== m.bytes) {
+                        send({type: 'retry', id: job.id});
+                        return;
+                    }
+                    job.bytes = m.bytes;
+                    job.clip = clip;
+                    job.resolve?.(clip);
+                    job.resolve = job.reject = null;
+                }
+                job.stopTransfer = () => {
+                    clearTimeout(timer);
+                    m.port.onmessage = m.port.onmessageerror = null;
+                    m.port.close();
+                    job.stopTransfer = null;
+                };
+                m.port.onmessage = e => finish(e.data);
+                m.port.onmessageerror = () => finish(null);
+            }
             if (m.type === 'grant' && job) {
                 job.bytes = m.bytes;
-                job.resolve?.();
+                job.resolve?.(m.clip);
                 job.resolve = job.reject = null;
             }
             if (m.type === 'cancel' && job && !job.complete) job.cancel();
@@ -212,7 +359,7 @@
         policy = settings;
         if (!port) {
             try {
-                worker = new SharedWorker(new URL('cache.js', location.href), 'emby-mw-148');
+                worker = new SharedWorker(new URL('cache.js', location.href), 'emby-mw-149');
                 worker.onerror = fallback;
                 port = worker.port;
                 listen();
@@ -244,16 +391,29 @@
         claims.get(slot.id)?.resolve(false);
         if (claims.delete(slot.id)) send({type: 'drop', id: slot.id});
     }
+    function pressure() {
+        if (!snapshot || !policy) return false;
+        const threshold = policy.cacheStrategy === 'lean' ? 0 : policy.cacheStrategy === 'balanced' ? 0.6 : 0.9;
+        return snapshot.blocked || snapshot.used >= snapshot.limit * threshold;
+    }
     function create(tile, cancel) {
         const job = {
             id: ++serial, tile, cancel, bytes: 0,
-            request(bytes, flexible = false) {
+            work(index, temp, finish = false) {
+                if (!jobs.has(job.id) || job.workDone) return Promise.resolve(false);
+                return new Promise(resolve => {
+                    job.workDone = ok => { job.workDone = null; resolve(ok); };
+                    send({type: 'work', id: job.id, index, temp, finish});
+                });
+            },
+            hit(bytes) { send({type: 'hit', bytes}); },
+            request(bytes, flexible = false, details = {}) {
                 job.bytes = bytes;
                 job.flexible = flexible;
                 return new Promise((resolve, reject) => {
                     job.resolve = resolve;
                     job.reject = reject;
-                    send({type: 'request', id: job.id, bytes, flexible});
+                    send({type: 'request', id: job.id, bytes, flexible, ...details});
                 });
             },
             server(waiting) {
@@ -264,18 +424,22 @@
                 job.last = performance.now();
                 send({type: 'progress', id: job.id, bytes});
             },
-            ready(bytes) {
+            ready(bytes, clip, key, index = 0) {
                 if (!jobs.has(job.id)) return;
                 job.bytes = bytes;
                 job.complete = true;
                 job.lease?.release();
-                send({type: 'ready', id: job.id, bytes});
+                if (clip) job.clip = clip;
+                send({type: 'ready', id: job.id, bytes, share: !!job.clip, key, index});
             },
-            release() {
+            release(handoff = false) {
                 if (!jobs.delete(job.id)) return;
+                job.stopTransfer?.();
+                job.clip = null;
                 job.lease?.release();
                 job.reject?.(new DOMException('取消排队', 'AbortError'));
-                send({type: 'release', id: job.id});
+                job.workDone?.(false);
+                if (!handoff) send({type: 'release', id: job.id});
                 panes();
             }
         };
@@ -290,5 +454,6 @@
     window.addEventListener('multiwindowchange', panes);
     window.MultiWindowCache = {configure, create, render, panes, open, drop, heapHigh, clean: () => send({type: 'clean'}),
         get total() { return snapshot?.limit ?? policy.cacheTotalMb * MiB; },
-        get shrink() { return policy.cacheShrink; }};
+        get shrink() { return policy.cacheShrink; },
+        pressure};
 })();

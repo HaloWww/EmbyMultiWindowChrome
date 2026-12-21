@@ -56,6 +56,9 @@ internal sealed class MemoryGuard
 {
     private record Lease(string Kind, long Expiry);
     private readonly Dictionary<string, Lease> leases = new();
+    // A release may overtake an in-flight acquire or renewal on another
+    // connection. Ticket IDs are random, single-use and scoped to the user.
+    private readonly Dictionary<string, long> retired = new();
     private long? healthySince;
     private long lastCheck, nextStart, rampUntil;
     private int recoveringTo;
@@ -65,6 +68,7 @@ internal sealed class MemoryGuard
     public int Delay { get; private set; }
     public void Update(GuardPolicy p, MemorySample m, long now)
     {
+        foreach (var key in retired.Where(k => k.Value <= now).Select(k => k.Key).ToArray()) retired.Remove(key);
         foreach (var key in leases.Where(k => k.Value.Expiry <= now).Select(k => k.Key).ToArray()) leases.Remove(key);
         int raw = m.Available < 0 ? 0 : m.Available < p.Critical ? 3 :
             m.Available < p.Reserve / 2 ? 2 : m.Available < p.Reserve ? 1 : 0;
@@ -82,9 +86,15 @@ internal sealed class MemoryGuard
         Delay = Math.Max(0, p.Recovery - (int)((now - healthySince.Value) / 1000));
         if (Delay == 0) { Level = raw; healthySince = null; nextStart = now; rampUntil = now + 10000; }
     }
-    public void Release(string key) => leases.Remove(key);
+    public void Release(string key)
+    {
+        leases.Remove(key);
+        if (retired.Count >= 8192) retired.Remove(retired.First().Key);
+        retired[key] = lastCheck + 120000;
+    }
     public bool Admit(GuardPolicy p, string key, string kind, long now)
     {
+        if (retired.ContainsKey(key)) return false;
         if (kind == "direct") return Level < 3;
         if (leases.TryGetValue(key, out var old))
         {

@@ -499,6 +499,7 @@
         slot.compacting?.abort();
         slot.compacting = null;
         slot.cacheBlocked = false;
+        slot.rangePool = null;
         slot.ticket?.release();
         slot.ticket = null;
         if (slot.originalClip) {
@@ -928,6 +929,7 @@
             return Promise.resolve();
         }
         slot.stopped = true;
+        releaseStreamLease(slot);
         clearInterval(slot.progressTimer);
         var requests = [];
         if (slot.startReported) {
@@ -2458,6 +2460,23 @@
         return ticket;
     }
 
+    function originalKey(slot, start, end) {
+        if (!slot.cacheIdentity || !memoryGuard?.scope) return null;
+        return JSON.stringify([memoryGuard.scope, slot.cacheIdentity, start, end]);
+    }
+
+    function waitForSelection(signal) {
+        return new Promise(resolve => {
+            const done = () => {
+                clearTimeout(timer);
+                signal.removeEventListener('abort', done);
+                resolve();
+            };
+            const timer = setTimeout(done, 220);
+            signal.addEventListener('abort', done, {once: true});
+        });
+    }
+
     // Re-index the existing local MP4. No URL fetch or server seek is involved.
     // Keep the old URL valid until a frame from its replacement is available.
     async function compactOriginal(slot, manual) {
@@ -2467,12 +2486,25 @@
         const start = segment.startMs / 1000, end = segment.endMs / 1000;
         if (start < old.start || end > old.end || (start === old.start && end === old.end)) return;
         if (!manual && (!cacheBudget.shrink || (old.blob.size <= Math.min(slot.mediaCacheLimitBytes, cacheBudget.total) &&
-            (old.blob.size < 8 * 1024 * 1024 || end - start > (old.end - old.start) / 3)))) return;
+            !cacheBudget.pressure()))) return;
+        if (!manual && old.blob.size <= slot.mediaCacheLimitBytes &&
+            (old.blob.size < 8 * 1024 * 1024 || end - start > (old.end - old.start) / 3)) return;
         const controller = new AbortController();
         slot.compacting = controller;
-        let next;
+        const ticket = slot.ticket;
+        const retained = slot.rangePool?.index || 0;
+        let next, locked = false, index = 65536;
+        async function reserve(temp) {
+            if (!ticket || controller.signal.aborted ||
+                !await ticket.work(index + retained, temp)) throw new Error('暂不缩减');
+            locked = true;
+            if (controller.signal.aborted) throw new Error('已取消');
+        }
         try {
+            await reserve(0);
             const clip = await EmbyOriginalClip.create({
+                indexBudget: async length => { index = 65536 + length * 3; await reserve(0); },
+                reserve: size => reserve(size + Math.min(size, 8 * 1024 * 1024)),
                 url: old.blob, start: start - old.offset, end: end - old.offset,
                 signal: controller.signal, limit: Math.floor(old.blob.size * 0.95)
             });
@@ -2489,7 +2521,8 @@
             await waitForOriginalFrame(slot.video, controller.signal);
             if (slot.originalClip !== next) return;
             slot.clipCacheBytes = clip.blob.size;
-            slot.ticket?.ready(slot.clipCacheBytes);
+            ticket.ready(slot.clipCacheBytes, clip, originalKey(slot, start, end), retained);
+            locked = false;
             setSegmentCacheLabel(slot, '✓ 原片内存', '已在本地缩减至 ' + formatBytes(slot.clipCacheBytes));
         } catch (error) {
             if (next && !controller.signal.aborted && slot.originalClip === next) {
@@ -2501,8 +2534,11 @@
             if (next && controller.signal.aborted && slot.originalClip === next) {
                 // Another selection reused the replacement before its first frame.
                 slot.clipCacheBytes = next.blob.size;
-                slot.ticket?.ready(slot.clipCacheBytes);
+                const {url, ...local} = next;
+                ticket.ready(slot.clipCacheBytes, local, originalKey(slot, start, end), retained);
+                locked = false;
             }
+            if (locked) await ticket.work(retained, 0, true);
             if (next) URL.revokeObjectURL(slot.originalClip === old ? next.url : old.url);
             if (slot.compacting === controller) slot.compacting = null;
         }
@@ -2510,7 +2546,7 @@
 
     // A false result asks the caller to use its existing HLS path. Aborted
     // operations belong to an old selection and must never start a session.
-    async function cacheOriginal(slot, segment) {
+    async function cacheOriginal(slot, segment, handoff) {
         var startedAt = performance.now();
         var generation = ++slot.clipCacheGeneration;
         var controller = new AbortController();
@@ -2530,12 +2566,39 @@
         try {
             if (ticket) {
                 setPlaybackStatus(slot, 'clip-cache', '正在等待缓存空位…');
-                await ticket.request(0);
-                await guardDownload(slot, ticket, 'cache', controller.signal);
+                var pool = slot.rangePool = handoff?.pool || {entries: [], index: 0, media: 0, saved: 0};
+                pool.saved = 0;
+                const key = originalKey(slot, segment.startMs / 1000, segment.endMs / 1000);
+                const carry = pool.index + pool.media;
+                ticket.discard = () => {
+                    pool.entries = [];
+                    pool.index = pool.media = 0;
+                };
+                var shared = await ticket.request(0, false, {probe: true, key, cap: slot.mediaCacheLimitBytes,
+                    carry, previous: handoff?.id});
+                if (!current()) return true;
+                if (shared) {
+                    ticket.discard();
+                } else {
+                    await waitForSelection(controller.signal);
+                    if (!current()) return true;
+                }
                 if (!current()) return true;
             }
             watchdog();
-            var clip = await EmbyOriginalClip.create({
+            var clip = shared || await EmbyOriginalClip.create({
+                pool,
+                beforeFetch: async () => {
+                    if (!ticket || ticket.lease) return;
+                    clearTimeout(timer);
+                    await guardDownload(slot, ticket, 'cache', controller.signal);
+                    if (!current() || controller.signal.aborted) throw new DOMException('已取消', 'AbortError');
+                    watchdog();
+                },
+                indexBudget: async length => {
+                    if (ticket && !await ticket.work(65536 + length * 3, 0))
+                        throw new RangeError('原片超过单画面索引预算');
+                },
                 url: slot.directStream.url,
                 start: segment.startMs / 1000, end: segment.endMs / 1000,
                 limit: slot.mediaCacheLimitBytes, signal: controller.signal,
@@ -2548,8 +2611,8 @@
                     setPlaybackStatus(slot, 'clip-cache', '等待缓存空间 · ' + formatBytes(size));
                     // Never hold a server permit while waiting for device capacity.
                     ticket.lease?.release();
-                    await ticket.request(size);
-                    await guardDownload(slot, ticket, 'cache', controller.signal);
+                    ticket.lease = null;
+                    await ticket.request(size, false, {carry: pool.media});
                     if (!current()) throw new DOMException('已取消', 'AbortError');
                     if (current()) watchdog();
                 },
@@ -2576,7 +2639,14 @@
             await waitForOriginalFrame(slot.video, controller.signal);
             if (!current()) return true;
             slot.clipCacheReady = true;
-            ticket?.ready(slot.clipCacheBytes);
+            if (ticket) {
+                if (pool.saved) ticket.hit(pool.saved);
+                pool.entries = pool.entries.filter(r => !r.media);
+                pool.media = 0;
+                if (pool.index > 1024 * 1024) ticket.discard();
+                ticket.ready(slot.clipCacheBytes, shared ? undefined : clip,
+                    originalKey(slot, clip.start, clip.end), pool.index);
+            }
             var seconds = Math.max(0.001, (performance.now() - startedAt) / 1000);
             var summary = formatBytes(slot.clipCacheBytes) + ' · 平均 ' + formatBytes(slot.clipCacheBytes / seconds) + '/s';
             setSegmentCacheLabel(slot, '✓ 原片内存', '原片已缓存，无需转码 · ' + summary);
@@ -2624,6 +2694,10 @@
             slot.video.play().catch(function () {});
             setSegmentCacheLabel(slot, slot.originalClip ? '✓ 原片内存' : '✓ 内存', '已复用当前画面的内存片段');
             showTransientPlaybackStatus(slot, 'memory-ready', '已复用内存片段，无需重新转码');
+            if (slot.originalClip && slot.ticket) {
+                const fraction = (segment.endMs - segment.startMs) / 1000 / (slot.originalClip.end - slot.originalClip.start);
+                slot.ticket.hit(Math.floor(slot.clipCacheBytes * Math.min(1, fraction)));
+            }
             compactOriginal(slot, false);
             return;
         }
@@ -2638,6 +2712,13 @@
         });
         var cacheTemplate = slot.cacheStreamTemplate || slot.cacheStream;
         var levelDetails = currentLevelDetails(slot);
+        const original = canCacheOriginal(slot);
+        let handoff;
+        if (original && slot.ticket && slot.rangePool && (slot.rangePool.index || slot.rangePool.media)) {
+            handoff = {id: slot.ticket.id, pool: slot.rangePool};
+            slot.ticket.release(true);
+            slot.ticket = null;
+        }
         cancelClipCache(slot, false);
         releaseMediaCache(slot);
         slot.forceClipCache = false;
@@ -2647,8 +2728,8 @@
         slot.preparingClipAt = segment.startMs;
         detachStream(slot, true);
         stopActiveEncoding(slot, slot.stream).catch(function () {});
-        if (canCacheOriginal(slot)) {
-            if (await cacheOriginal(slot, segment)) return;
+        if (original) {
+            if (await cacheOriginal(slot, segment, handoff)) return;
             if (slot.stopped || slot.activeSegment !== segment || settings.mediaCacheMode === 'off') return;
         }
         if (!isHlsStream(cacheTemplate) || !canCacheHls()) {
