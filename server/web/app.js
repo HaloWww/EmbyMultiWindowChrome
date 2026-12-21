@@ -7,7 +7,8 @@
     const defaultCacheMb = matchMedia('(pointer: coarse)').matches ? 128 : 512;
     const defaults = {
         controlsIdleSeconds: 2.5, previewWidth: 240, mediaCacheMode: 'memory', defaultMuted: true,
-        mediaCacheLimitMb: defaultCacheMb
+        mediaCacheLimitMb: defaultCacheMb, cacheTotalMb: 2048, cacheParallel: 2,
+        cacheShrink: true, cacheDetails: true
     };
     function read(key, persistent = true) {
         try {
@@ -35,8 +36,33 @@
         write('settings', savedSettings);
     }
     const preferences = {...defaults, ...savedSettings};
+    const budget = window.MultiWindowCache;
+    const cacheKeys = ['cacheTotalMb', 'cacheParallel', 'cacheShrink', 'cacheDetails'];
+    function syncBudget() {
+        for (const key of cacheKeys) {
+            const control = $(key);
+            if (control.type === 'checkbox') control.checked = preferences[key] !== false;
+            else {
+                control.value = preferences[key];
+                if (!control.value) control.value = defaults[key];
+                preferences[key] = Number(control.value);
+            }
+        }
+        budget.configure(preferences);
+    }
+    syncBudget();
+    for (const key of cacheKeys) {
+        const control = $(key);
+        control.onchange = () => changeSettings({[key]: control.type === 'checkbox' ? control.checked : Number(control.value)});
+    }
+    $('cleanCache').onclick = () => {
+        budget.clean();
+        $('cleanResult').textContent = '已通知所有窗口清理闲置数据，保留循环和暂停的片段。';
+    };
     function applySettings(values) {
         Object.assign(preferences, values);
+        if (cacheKeys.some(key => key in values)) syncBudget();
+        if (values.cacheShrink || values.cacheTotalMb) window.EmbyMultiWindowPlayer?.compact(false);
         const changes = {};
         for (const [key, newValue] of Object.entries(values)) changes[key] = {newValue};
         listeners.forEach(listener => listener(changes, 'sync'));
@@ -85,7 +111,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.6',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.7',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -152,16 +178,20 @@
         $('order').value = 'latest';
         library = '';
         selected.clear();
-        visible.clear();
+        clearCatalog();
         for (const id of ['results', 'libraries', 'selection']) $(id).replaceChildren();
     }
 
-    async function openCatalog(user, showPicker = true) {
-        const current = client;
+    function openCatalog(user, showPicker = true) {
         $('accountName').textContent = user.Name;
         $('logout').textContent = linked ? '断开连接' : '退出登录';
         $('welcome').hidden = true;
         hasHighlights = true;
+        if (showPicker) openPicker();
+    }
+
+    async function initLibraries() {
+        const current = client;
         $('libraries').replaceChildren();
         function addLibrary(id, name) {
             const button = document.createElement('button');
@@ -175,8 +205,6 @@
             $('libraries').append(button);
         }
         addLibrary('', '全部');
-        if (showPicker) openPicker();
-        loadPage();
         try {
             const data = await current.request('Users/' + current.userId + '/Views');
             if (client !== current) return;
@@ -349,7 +377,46 @@
         return [item.SeriesName, item.Name].filter(Boolean).join(' · ') || '未命名视频';
     }
 
-    function renderCard(item) {
+    // Virtualize at page boundaries. Keep small metadata records so scrolling
+    // back doesn't request the same Emby catalog or highlights again.
+    const catalogIds = new Set(), highlights = new Set();
+    let idleCatalog;
+    const pageObserver = new IntersectionObserver(entries => {
+        if ($('picker').hidden) return;
+        for (const {target, isIntersecting} of entries) {
+            if (!target.isConnected) continue;
+            if (isIntersecting && !target.childElementCount) mountPage(target);
+            if (!isIntersecting && target.childElementCount && target.offsetHeight &&
+                !target.contains(document.activeElement)) {
+                target.style.height = target.offsetHeight + 'px';
+                for (const item of target.items) visible.delete(item.Id);
+                target.replaceChildren();
+            }
+        }
+    }, {root: $('catalog'), rootMargin: '600px 0px'});
+
+    function mountPage(page) {
+        page.style.height = '';
+        for (const item of page.items) renderCard(item, page);
+        updateBadges(Array.from(selected.keys()));
+    }
+    function clearCatalog() {
+        clearTimeout(idleCatalog);
+        clearTimeout(searchTimer);
+        catalogRequest?.abort();
+        catalogRequest = null;
+        pageObserver.disconnect();
+        catalogIds.clear();
+        highlights.clear();
+        visible.clear();
+        $('results').replaceChildren();
+        $('selection').replaceChildren();
+        selected.clear();
+    }
+    window.addEventListener('mw-clean-idle', () => {
+        if ($('picker').hidden && !adding) clearCatalog();
+    });
+    function renderCard(item, page) {
         const card = document.createElement('button');
         const name = title(item);
         card.className = 'film';
@@ -373,15 +440,15 @@
             updateSelection();
         };
         visible.set(item.Id, card);
-        $('results').append(card);
+        page.append(card);
+        if (highlights.has(item.Id)) markCard(card);
     }
 
     function selectionChanged(playing, ids = Array.from(selected.keys())) {
         return playing.length !== ids.length || playing.some((slot, i) => slot.item.Id !== ids[i]);
     }
 
-    function updateSelection() {
-        const ids = Array.from(selected.keys());
+    function updateBadges(ids) {
         for (const [id, card] of visible) {
             const index = ids.indexOf(id);
             const overflow = index < 0 && ids.length === 4;
@@ -389,6 +456,10 @@
             card.classList.toggle('overflow', overflow);
             card.querySelector('.badge').textContent = overflow ? '↗ 分窗播放' : index < 0 ? '＋' : index + 1;
         }
+    }
+    function updateSelection() {
+        const ids = Array.from(selected.keys());
+        updateBadges(ids);
         $('selection').replaceChildren();
         for (let i = 0; i < 4; i++) {
             const id = ids[i];
@@ -425,6 +496,12 @@
         $('openWindow').disabled = Boolean(adding);
     }
 
+    function markCard(card) {
+        const tag = document.createElement('span');
+        tag.className = 'hasClips';
+        tag.textContent = '↻ 片段';
+        card.querySelector('.poster').append(tag);
+    }
     async function markClips(items, signal) {
         if (!hasHighlights || !items.length) return;
         try {
@@ -434,11 +511,8 @@
             if (signal.aborted) return;
             for (const id of data.ItemIds || []) {
                 const card = visible.get(String(id));
-                if (!card) continue;
-                const tag = document.createElement('span');
-                tag.className = 'hasClips';
-                tag.textContent = '↻ 片段';
-                card.querySelector('.poster').append(tag);
+                highlights.add(String(id));
+                if (card) markCard(card);
             }
         } catch (error) {
             // Segment Loop is optional. Older versions only expose per-item reads.
@@ -453,6 +527,9 @@
         const request = catalogRequest = new AbortController();
         if (!append) {
             startIndex = 0;
+            pageObserver.disconnect();
+            catalogIds.clear();
+            highlights.clear();
             visible.clear();
             $('catalog').scrollTop = 0;
             $('results').replaceChildren();
@@ -470,11 +547,21 @@
         try {
             const data = await client.request('Users/' + client.userId + '/Items', {params, signal: request.signal});
             if (request.signal.aborted) return;
-            for (const item of data.Items) {
-                if (!visible.has(item.Id)) renderCard(item);
+            const page = document.createElement('div');
+            page.className = 'filmPage';
+            page.items = [];
+            for (const {Id, SeriesName, Name, ImageTags, RunTimeTicks} of data.Items) {
+                if (catalogIds.has(Id)) continue;
+                catalogIds.add(Id);
+                page.items.push({Id, SeriesName, Name, ImageTags, RunTimeTicks});
+            }
+            if (page.items.length) {
+                $('results').append(page);
+                mountPage(page);
+                pageObserver.observe(page);
             }
             startIndex += data.Items.length;
-            $('feedback').textContent = visible.size ? '' : '没有找到影片，请更换媒体库或搜索词。';
+            $('feedback').textContent = catalogIds.size ? '' : '没有找到影片，请更换媒体库或搜索词。';
             $('more').textContent = '加载更多';
             $('more').hidden = !data.Items.length || startIndex >= data.TotalRecordCount || data.TotalRecordCount == null && data.Items.length < pageSize;
             updateSelection();
@@ -492,11 +579,18 @@
         receivedWhileEditing = false;
         selected.clear();
         for (const {item} of player.items()) selected.set(item.Id, item);
+        clearTimeout(idleCatalog);
         $('picker').hidden = false;
+        if (!$('libraries').childElementCount) initLibraries();
+        if (!catalogRequest) loadPage();
         $('grid').inert = $('windowTools').inert = true;
         updateSelection();
     }
     function closePicker() {
+        clearTimeout(idleCatalog);
+        idleCatalog = setTimeout(() => {
+            if ($('picker').hidden && !adding) clearCatalog();
+        }, 120000);
         $('grid').inert = $('windowTools').inert = false;
         $('picker').hidden = true;
         $('toast').classList.remove('visible');
@@ -556,6 +650,7 @@
             const joined = await Promise.allSettled(payloads.map(payload => player.add(payload)));
             if (controller.signal.aborted) return;
             applyOrder(ids);
+            budget.panes();
             const failed = joined.find(result => result.status === 'rejected');
             if (failed) player.toast(failed.reason.message || '部分影片无法播放。', 4800);
         } catch (error) {
@@ -731,6 +826,7 @@
         closePaneMenu();
         $('grid').inert = $('windowTools').inert = true;
         $('options').hidden = false;
+        budget.render();
         $('picker').inert = true;
         $('done').focus();
     };
@@ -759,7 +855,7 @@
         // keeps its own layout and each running video keeps its mute state.
         const saved = {...defaults, ...read('settings')};
         const changes = {};
-        for (const key of ['defaultMuted', 'mediaCacheMode', 'mediaCacheLimitMb']) {
+        for (const key of ['defaultMuted', 'mediaCacheMode', 'mediaCacheLimitMb', ...cacheKeys]) {
             if (saved[key] !== preferences[key]) changes[key] = saved[key];
         }
         if (!Object.keys(changes).length) return;

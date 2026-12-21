@@ -78,7 +78,10 @@ var EmbyOriginalClip = (function () {
     // Request explicit, bounded ranges. A proxy ignoring Range must never
     // cause an entire movie to be buffered as a fallback.
     function reader(url, signal) {
-        let total, etag, prefix;
+        // A compacted clip must be independent of its parent Blob. Copy only
+        // selected bytes, never retain a slice referencing the whole source.
+        const local = typeof Blob !== 'undefined' && url instanceof Blob;
+        let total = local ? url.size : undefined, etag, prefix;
         async function read(start, length) {
             check(length > 0 && start >= 0 && (!total || start + length <= total));
             // A tail-indexed MP4 may already have its first media samples in
@@ -87,6 +90,8 @@ var EmbyOriginalClip = (function () {
                 const known = prefix.subarray(start, start + length);
                 return known.length === length ? known : join(known, await read(prefix.length, length - known.length));
             }
+            if (signal?.aborted) throw new DOMException('取消读取', 'AbortError');
+            if (local) return new Uint8Array(await url.slice(start, start + length).arrayBuffer());
             const response = await fetch(url, {
                 headers: {Range: 'bytes=' + start + '-' + (start + length - 1)},
                 signal, credentials: 'omit', cache: 'no-store', maxResponseBytes: length
@@ -455,7 +460,7 @@ var EmbyOriginalClip = (function () {
             box('stco', words(0, chunks.length), offsets)];
     }
 
-    async function create({url, start, end, limit, signal, progress}) {
+    async function create({url, start, end, limit, signal, progress, reserve, currentLimit}) {
         check(Number.isSafeInteger(limit) && limit > 0 && start >= 0 && end > start);
         const file = reader(url, signal);
         const {ftyp, moov, media} = await file.index(limit);
@@ -488,10 +493,13 @@ var EmbyOriginalClip = (function () {
         const metadata = box('moov', timed(moov.mvhd, ticks), ...selected.map(t => t.render()));
         const size = ftyp.length + 8 + length + metadata.length;
         if (size > Math.min(limit, 0xffffffff)) throw new RangeError('原片超过单画面缓存上限');
+        if (reserve) await reserve(size);
         const parts = [ftyp, words(8 + length, 0x6d646174)];
         let loaded = 0;
         for (const range of ranges) {
             for (let pos = range.start; pos < range.end;) {
+                if (signal?.aborted) throw new DOMException('取消缓存', 'AbortError');
+                if (currentLimit && size > currentLimit()) throw new RangeError('原片超过单画面缓存上限');
                 const bytes = await file.read(pos, Math.min(8 * MiB, range.end - pos));
                 parts.push(new Blob([bytes]));
                 pos += bytes.length;

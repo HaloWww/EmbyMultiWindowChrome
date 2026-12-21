@@ -4,7 +4,9 @@
 
 ## Emby Server 插件 · 手机与电脑
 
-[下载插件 1.4.6](dist/Emby.Plugins.MultiWindow-1.4.6.zip) · [安装与使用说明](server/README.md)
+[下载插件 1.4.7](dist/Emby.Plugins.MultiWindow-1.4.7.zip) · [安装与使用说明](server/README.md)
+
+服务器插件 1.4.7 新增「播放设置 → 缓存管理」。同一浏览器的多个窗口默认共用 2 GiB 片段额度，同时缓存 2 路。已缓存的原片切到其中的短片段时，可直接在本地缩减缓存，无需重新请求视频。
 
 服务器插件 1.4.6 修复选片排序、外部加片时的选择保留、菜单状态及键盘焦点问题。
 

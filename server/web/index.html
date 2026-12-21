@@ -13,6 +13,7 @@
   <script defer src="hls.js"></script>
   <script defer src="bridge.js"></script>
   <script defer src="playback.js"></script>
+  <script defer src="cache.js"></script>
   <script defer src="app.js"></script>
   <script defer src="portraitfit.js"></script>
   <script defer src="original-clip.js"></script>
@@ -118,10 +119,29 @@
         <label>进度预览宽度<select id="previewWidth">
           <option value="180">180 px</option><option value="240">240 px</option><option value="320">320 px</option><option value="480">480 px</option>
         </select></label>
-        <label>每路片段缓存<select id="cache" aria-describedby="cacheNote">
-          <option value="0">关闭（在线循环）</option><option value="64">64 MB</option><option value="128">128 MB</option><option value="256">256 MB</option><option value="512">512 MB</option><option value="1024">1 GB</option><option value="2048">2 GB</option><option value="4096">4 GB</option>
-        </select></label>
-        <p id="cacheNote">选中片段后自动缓存，显示「✓ 原片内存」或「✓ 内存」后，循环不再请求视频数据。缓存失败时播放一遍后暂停。关闭画面即释放缓存。</p>
+        <section class="cachePanel" aria-labelledby="cacheHeading">
+          <h3 id="cacheHeading">缓存管理</h3>
+          <strong id="cacheTotal"></strong>
+          <progress id="cacheMeter" aria-label="已用和预留缓存"></progress>
+          <p id="cacheStatus"></p>
+          <div id="cacheRows"></div>
+          <label>跨窗口总上限<select id="cacheTotalMb">
+            <option value="64">64 MiB</option><option value="128">128 MiB</option><option value="256">256 MiB</option>
+            <option value="512">512 MiB</option><option value="1024">1 GiB</option><option value="2048">2 GiB</option>
+            <option value="4096">4 GiB</option><option value="8192">8 GiB</option>
+          </select></label>
+          <label>每路片段缓存<select id="cache" aria-describedby="cacheNote">
+            <option value="0">关闭（在线循环）</option><option value="64">64 MiB</option><option value="128">128 MiB</option><option value="256">256 MiB</option><option value="512">512 MiB</option><option value="1024">1 GiB</option><option value="2048">2 GiB</option><option value="4096">4 GiB</option>
+          </select></label>
+          <label>同时缓存路数<select id="cacheParallel">
+            <option value="1">1 路</option><option value="2">2 路</option><option value="3">3 路</option><option value="4">4 路</option>
+          </select></label>
+          <label>自动缩减过大缓存<input type="checkbox" id="cacheShrink"></label>
+          <label>显示各窗口用量<input type="checkbox" id="cacheDetails"></label>
+          <button type="button" id="cleanCache">清理闲置缓存</button>
+          <p id="cleanResult" role="status">关闭画面立即释放。清理会保留正在使用的片段，包括暂停的画面。</p>
+        </section>
+        <p id="cacheNote">选中片段后自动缓存，显示「✓ 原片内存」或「✓ 内存」后，循环不再请求视频数据。超限时停止读取，其他失败最多在线播放一遍。关闭缓存将恢复在线循环，可能反复读取服务器。</p>
         <button id="optionsWindow" type="button">新建窗口 ↗</button>
         <div class="account"><span id="accountName"></span><button type="button" id="logout">退出登录</button></div>
       </section>

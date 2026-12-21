@@ -106,7 +106,7 @@ input::placeholder { color: #88939e; font-size: 14px; }
 #libraries [aria-pressed=true] { color: var(--accent); background: #1b3935; }
 select { color: #d2d9df; min-height: 40px; font-size: 14px; }
 select option { background: #1b222b; }
-#results { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(222px, 100%), 1fr)); gap: 26px 18px; }
+.filmPage { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(222px, 100%), 1fr)); gap: 26px 18px; }
 .film { min-width: 0; padding: 0; text-align: left; }
 .poster, #selection > * {
     position: relative;
@@ -183,7 +183,7 @@ select option { background: #1b222b; }
     .brand svg { width: 27px; height: 27px; }
     .filters { margin: 11px 0; gap: 8px; }
     #libraries button { padding: 7px 13px; }
-    #results { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px 12px; }
+    .filmPage { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px 12px; }
     .caption { font-size: 14px; margin-top: 6px; }
     #selection { gap: 4px; }
     #selection > * { width: clamp(29px, 9vw, 48px); height: 39px; }
@@ -209,7 +209,7 @@ select option { background: #1b222b; }
     .searchBox { order: 0; width: 42%; margin: 0 0 0 auto; }
     #openWindow { margin-left: 0; }
     .filters { margin: 8px 0; }
-    #results { grid-template-columns: repeat(auto-fill, minmax(150px,1fr)); }
+    .filmPage { grid-template-columns: repeat(auto-fill, minmax(150px,1fr)); }
 }
 
 /* Keep the video flush with the top. The floating controls handle the top inset. */
@@ -387,3 +387,17 @@ select option { background: #1b222b; }
 #paneMenu select { background: #293341; padding-inline: 6px; margin-top: 4px; }
 #paneMenu button:enabled:hover { background: #30413f; }
 #paneMenu [data-action="close"] { color: #ffb5a6; }
+
+.cachePanel { margin: 14px 0; padding: 14px; border-radius: 14px; background: #10161e; }
+.cachePanel h3 { margin: 0 0 6px; font-size: 16px; }
+#cacheTotal { color: var(--accent); font-size: 18px; font-variant-numeric: tabular-nums; }
+#cacheMeter { display: block; width: 100%; height: 10px; margin: 7px 0; accent-color: var(--accent); }
+#cacheRows { max-height: 145px; overflow: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+#cacheRows > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 3px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.cachePanel label { flex-wrap: wrap; gap: 4px; font-size: 14px; }
+.cachePanel input { width: 19px; height: 19px; accent-color: var(--accent); }
+#cleanCache { width: 100%; border-radius: 9px; padding: 9px; background: #213a36; color: var(--accent); }
+#cleanCache:hover { background: #2c5149; }
+#cleanResult { margin: 9px 0 0; }
+
+.filmPage + .filmPage { margin-top: 22px; }

@@ -83,6 +83,13 @@ vm.runInContext(code, sandbox);
     await assert.rejects(sandbox.readClipResource(new Response(bytes), part, 4), /分片范围/);
     await assert.rejects(sandbox.readClipResource(new Response(bytes, {status: 206,
         headers: {'Content-Range': 'bytes 0-3/2048'}}), part, 4), /分片范围/);
+    let cancelled = false;
+    const chunked = new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(new Uint8Array(600)); },
+        cancel() { cancelled = true; }
+    }));
+    await assert.rejects(sandbox.readClipResource(chunked, {}, 1024), /内存上限/);
+    assert.equal(cancelled, true);
     const large = new Response(bytes, {headers: {'Content-Length': '500000000'}});
     large.arrayBuffer = () => { throw new Error('read entire file'); };
     await assert.rejects(sandbox.readClipResource(large, {}, 1024), /内存上限/);
@@ -144,6 +151,7 @@ vm.runInContext(code, sandbox);
     const online = sandbox.createHlsConfig({mediaCacheEnabled: false}, 70);
     assert.equal(online.maxMaxBufferLength, 30);
     assert.equal(online.startPosition, 70);
+    assert.equal(online.backBufferLength, 20);
     assert.throws(() => sandbox.parseMediaPlaylist('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"\n#EXTINF:6,\nx.ts', 'https://emby.example/main.m3u8'));
     console.log('Offline cache resource/timeline/regression tests: OK');
 })().catch(error => { console.error(error); process.exitCode = 1; });
