@@ -281,14 +281,24 @@ select option { background: #1b222b; }
 }
 /* Match the specificity of the legacy player title in both layouts. */
 body[data-multi-window=web] #stage.touch-player #grid[data-layout] .tile:nth-child(n) .title {
-    inset: 12px auto auto 54px;
+    inset: 0 auto auto 47px;
     width: max-content;
     max-width: max(0px, 100% - 154px - var(--title-reserve, 0px));
-    padding: 6px 11px;
-    font: 500 13px/20px system-ui, "Microsoft YaHei", sans-serif;
-    border-radius: 16px;
-    background: rgb(12 16 21 / 48%);
-    text-shadow: 0 1px 3px #0009;
+    padding: 18px 14px;
+    font: 550 13px/20px system-ui, "Microsoft YaHei", sans-serif;
+    background: transparent;
+    text-shadow: 0 1px 2px #000d, 0 0 3px #000a;
+}
+/* Fade only the backdrop. The title and its ellipsis stay fully opaque. */
+#stage .tile .title::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(transparent, rgb(7 12 18 / 4%) 26%,
+        rgb(7 12 18 / 16%) 50%, rgb(7 12 18 / 4%) 74%, transparent);
+    mask-image: linear-gradient(90deg, transparent, black min(48px, 30%),
+        black calc(100% - min(48px, 30%)), transparent);
 }
 @container (width < 225px) {
     #stage.touch-player #grid .tile .title { display: none; }
