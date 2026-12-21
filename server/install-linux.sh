@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 plugin=Emby.Plugins.MultiWindow.dll
 # Cache version of the Emby Web entry scripts.
-version=1.4.7
+version=1.4.8
 data=${EMBY_DATA_DIR:-/var/lib/emby}
 index="${EMBY_WEB_DIR:-/opt/emby-server/system/dashboard-ui}/index.html"
 base=${EMBY_LOCAL_URL:-http://127.0.0.1:8096}
@@ -39,6 +39,7 @@ healthy() {
     fetch "$base/emby/System/Info/Public" | grep '"Version"' >/dev/null || return 1
     if [[ $mode != --remove-web ]]; then
         fetch "$endpoint/index.html" | grep -F 'data-multi-window="web"' >/dev/null || return 1
+        fetch "$endpoint/guard.js" | grep -F 'window.MWGuard' >/dev/null || return 1
         fetch "$endpoint/portraitfit.js" | grep -F 'EmbyPortraitFit' >/dev/null || return 1
         fetch "$endpoint/original-clip.js" | grep -F 'EmbyOriginalClip' >/dev/null || return 1
     fi

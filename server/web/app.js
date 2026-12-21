@@ -8,7 +8,7 @@
     const defaults = {
         controlsIdleSeconds: 2.5, previewWidth: 240, mediaCacheMode: 'memory', defaultMuted: true,
         mediaCacheLimitMb: defaultCacheMb, cacheTotalMb: 2048, cacheParallel: 2,
-        cacheShrink: true, cacheDetails: true
+        cacheShrink: true, cacheDetails: true, deviceGuard: true, deviceMb: 0
     };
     function read(key, persistent = true) {
         try {
@@ -37,7 +37,7 @@
     }
     const preferences = {...defaults, ...savedSettings};
     const budget = window.MultiWindowCache;
-    const cacheKeys = ['cacheTotalMb', 'cacheParallel', 'cacheShrink', 'cacheDetails'];
+    const cacheKeys = ['cacheTotalMb', 'cacheParallel', 'cacheShrink', 'cacheDetails', 'deviceGuard', 'deviceMb'];
     function syncBudget() {
         for (const key of cacheKeys) {
             const control = $(key);
@@ -111,7 +111,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.7',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.8',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -124,7 +124,7 @@
                 options.signal?.addEventListener('abort', abort, {once: true});
                 try {
                     const response = await fetch(api.url(path, options.params), {
-                        headers, method: options.method || 'GET', signal: controller.signal,
+                        headers, keepalive: !!options.keepalive, method: options.method || 'GET', signal: controller.signal,
                         mode: 'same-origin', redirect: 'error', cache: 'no-store',
                         body: options.body && JSON.stringify(options.body)
                     });
@@ -153,6 +153,7 @@
 
     function signOut(message = '') {
         const oldClient = client;
+        window.MWGuard.connect(null);
         client = null;
         adding?.abort();
         catalogRequest?.abort();
@@ -183,6 +184,7 @@
     }
 
     function openCatalog(user, showPicker = true) {
+        window.MWGuard.connect(client);
         $('accountName').textContent = user.Name;
         $('logout').textContent = linked ? '断开连接' : '退出登录';
         $('welcome').hidden = true;
@@ -827,6 +829,7 @@
         $('grid').inert = $('windowTools').inert = true;
         $('options').hidden = false;
         budget.render();
+        window.MWGuard.refresh();
         $('picker').inert = true;
         $('done').focus();
     };

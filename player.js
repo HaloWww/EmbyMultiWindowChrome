@@ -42,6 +42,11 @@
     stage.classList.toggle('touch-player', touchPlayer);
     var slots = new Map();
     var cacheBudget = web && window.MultiWindowCache;
+    var memoryGuard = web && window.MWGuard;
+    function releaseStreamLease(slot) {
+        slot.streamGuard?.abort();
+        slot.streamGuard = null;
+    }
     var encodingStops = new WeakMap();
     var playerWindowIdPromise = !web && chrome.windows.getCurrent().then(function (windowInfo) {
         return windowInfo.id;
@@ -1129,6 +1134,8 @@
     }
 
     function destroyMedia(slot) {
+        releaseStreamLease(slot);
+        cacheBudget?.drop?.(slot);
         clearInterval(slot.progressTimer);
         clearInterval(slot.diagnosticTimer);
         clearTimeout(slot.videoDecodeTimer);
@@ -1171,6 +1178,7 @@
     }
 
     function detachStream(slot, preserveClipCache) {
+        releaseStreamLease(slot);
         if (!preserveClipCache) {
             cancelClipCache(slot, false);
             slot.forceClipCache = false;
@@ -2411,7 +2419,23 @@
         });
     }
 
-    function stopOverBudget(slot) {
+    async function guardDownload(slot, ticket, kind, signal) {
+        if (!memoryGuard || signal.aborted) return;
+        const fail = () => {
+            if (slot.ticket === ticket && !signal.aborted)
+                stopOverBudget(slot, '内存保护已停止读取，恢复后可点播放重试');
+        };
+        try {
+            if (cacheBudget.heapHigh()) { fail(); return; }
+            ticket.server(true);
+            ticket.lease = await memoryGuard.acquire(kind, signal,
+                message => setPlaybackStatus(slot, 'clip-cache', message), fail);
+            ticket.server(false);
+            if (!signal.aborted) setPlaybackStatus(slot, 'clip-cache', '正在缓存片段…');
+        } catch (_) { fail(); }
+    }
+
+    function stopOverBudget(slot, reason) {
         if (!slot.clipCacheLoading || slot.stopped) return;
         cancelClipCache(slot, false);
         detachStream(slot, true);
@@ -2420,8 +2444,8 @@
         slot.cacheBlocked = true;
         slot.playButton.textContent = '▶';
         slot.playButton.title = '重试缓存';
-        setSegmentCacheLabel(slot, '容量不足', '已停止读取，请提高上限或选择较短的片段');
-        setPlaybackStatus(slot, 'cache-failed', '已停止读取，请提高缓存上限或选择较短的片段');
+        setSegmentCacheLabel(slot, reason ? '内存保护' : '容量不足', reason || '已停止读取，请提高上限或选择较短的片段');
+        setPlaybackStatus(slot, 'cache-failed', reason || '已停止读取，请提高缓存上限或选择较短的片段');
     }
 
     function beginTicket(slot) {
@@ -2507,6 +2531,7 @@
             if (ticket) {
                 setPlaybackStatus(slot, 'clip-cache', '正在等待缓存空位…');
                 await ticket.request(0);
+                await guardDownload(slot, ticket, 'cache', controller.signal);
                 if (!current()) return true;
             }
             watchdog();
@@ -2521,7 +2546,11 @@
                     if (!current() || controller.signal.aborted) throw new DOMException('已取消', 'AbortError');
                     if (size > slot.mediaCacheLimitBytes) throw new RangeError('原片超过单画面缓存上限');
                     setPlaybackStatus(slot, 'clip-cache', '等待缓存空间 · ' + formatBytes(size));
+                    // Never hold a server permit while waiting for device capacity.
+                    ticket.lease?.release();
                     await ticket.request(size);
+                    await guardDownload(slot, ticket, 'cache', controller.signal);
+                    if (!current()) throw new DOMException('已取消', 'AbortError');
                     if (current()) watchdog();
                 },
                 progress: function (loaded, length) {
@@ -2664,7 +2693,9 @@
                 // HLS lengths may be unknown until download. Reserve a bounded
                 // allowance up front so two partial sessions cannot deadlock.
                 setPlaybackStatus(slot, 'clip-cache', '正在等待 HLS 缓存空间…');
+                if (!cacheBudget.total) return stopOverBudget(slot);
                 await ticket.request(Math.min(slot.mediaCacheLimitBytes, cacheBudget.total), true);
+                await guardDownload(slot, ticket, 'both', controller.signal);
                 if (slot.clipCacheGeneration !== generation) return;
             }
             diagnosticLog('clip-cache-session-created', {
@@ -2968,7 +2999,7 @@
             seekSource(slot, slot.activeSegment.startMs);
         }
         if (!slot.stopped && !slot.switchingStream &&
-            (slot.restartHls || slot.video.error || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'network-stalled')) {
+            (slot.restartHls || slot.video.error || slot.playbackPhase === 'media-error' || slot.playbackPhase === 'hls-fatal' || slot.playbackPhase === 'network-stalled')) {
             var resumeMs = slot.activeSegment ? slot.activeSegment.startMs :
                 (slot.video.ended ? 0 : sourceTime(slot) * 1000);
             cancelLoopSeek(slot);
@@ -2982,7 +3013,8 @@
             setPlaybackStatus(slot, 'reconnecting', '正在重新连接…');
             // A native WebKit video may be back in HAVE_NOTHING after a stalled
             // seek. Restore its position only after the new metadata arrives.
-            attachStream(slot, slot.stream, resumeMs / 1000);
+            attachStream(slot, slot.stream, resumeMs / 1000).catch(error =>
+                setPlaybackStatus(slot, 'media-error', error.message));
             return;
         }
         if (!web || !slot.stopped) {
@@ -3451,7 +3483,23 @@
         return tile;
     }
 
-    function attachStream(slot, stream, startPositionSeconds) {
+    async function attachStream(slot, stream, startPositionSeconds) {
+        stream = stream || slot.stream;
+        if (memoryGuard && !localClip(slot) && !slot.streamGuard) {
+            const owner = slot.streamGuard = new AbortController();
+            try {
+                await memoryGuard.acquire(stream.playMethod === 'Transcode' ? 'stream' : 'direct', owner.signal);
+            } catch (error) {
+                if (slot.streamGuard === owner) releaseStreamLease(slot);
+                if (owner.signal.aborted && (slot.stopped || slot.stream !== stream || slot.clipCacheLoading)) return;
+                throw error;
+            }
+            if (slot.stopped || owner.signal.aborted || slot.stream !== stream) return;
+        }
+        return attachMedia(slot, stream, startPositionSeconds);
+    }
+
+    function attachMedia(slot, stream, startPositionSeconds) {
         stream = stream || slot.stream;
         if (shouldUseHlsJs(slot, stream)) {
             if (!window.Hls || (typeof Hls.isSupported === 'function' && !Hls.isSupported())) {
@@ -3635,7 +3683,8 @@
                 slot.rangeFailed = true;
                 var resume = slot.video.readyState ? slot.video.currentTime : startSeconds;
                 destroyLoaders(slot);
-                attachStream(slot, stream, resume);
+                attachStream(slot, stream, resume).catch(error =>
+                    setPlaybackStatus(slot, 'media-error', error.message));
             });
         }
         slot.video.src = ranged ? ranged.url : stream.url;
@@ -3811,7 +3860,10 @@
         // while Emby generates previews. It must not block the next pane.
         loadThumbnails(slot);
         slot.segmentsReady = loadSegments(slot).catch(function () {});
-        return attachStream(slot, slot.stream, initialStartSeconds)
+        return Promise.resolve(cacheBudget ? cacheBudget.open(slot) : undefined)
+            .then(function () {
+                if (!slot.stopped) return attachStream(slot, slot.stream, initialStartSeconds);
+            })
             .then(function () {
                 if (slot.stopped) { return; }
                 startProgressTimer(slot);

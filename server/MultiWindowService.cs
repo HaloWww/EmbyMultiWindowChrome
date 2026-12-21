@@ -21,7 +21,7 @@ public sealed class MultiWindowService : BaseApiService
             "index.html" => "text/html; charset=utf-8",
             "landscape.svg" => "image/svg+xml",
             "app.css" or "player.css" or "entry.css" => "text/css; charset=utf-8",
-            "app.js" or "cache.js" or "playback.js" or "player.js" or "portraitfit.js" or "original-clip.js"
+            "app.js" or "cache.js" or "guard.js" or "playback.js" or "player.js" or "portraitfit.js" or "original-clip.js"
                 or "hls.js" or "hls.worker.js" or "entry.js" or "bridge.js"
                 => "text/javascript; charset=utf-8",
             "HLS-LICENSE.txt" => "text/plain; charset=utf-8",

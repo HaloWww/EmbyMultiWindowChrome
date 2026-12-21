@@ -14,6 +14,7 @@
   <script defer src="bridge.js"></script>
   <script defer src="playback.js"></script>
   <script defer src="cache.js"></script>
+  <script defer src="guard.js"></script>
   <script defer src="app.js"></script>
   <script defer src="portraitfit.js"></script>
   <script defer src="original-clip.js"></script>
@@ -119,6 +120,32 @@
         <label>进度预览宽度<select id="previewWidth">
           <option value="180">180 px</option><option value="240">240 px</option><option value="320">320 px</option><option value="480">480 px</option>
         </select></label>
+        <section class="cachePanel guardPanel" aria-labelledby="guardHeading">
+          <h3 id="guardHeading">内存保护</h3>
+          <strong id="nasState" role="status">正在连接 NAS…</strong>
+          <p id="nasMetrics" hidden></p>
+          <details id="nasAdmin" hidden>
+            <summary>服务器保护设置 · 所有用户</summary>
+            <label>启用 NAS 内存保护<input id="nasEnabled" type="checkbox"></label>
+            <label>预警线（MiB）<input id="nasReserve" type="number" min="512" max="262144"></label>
+            <label>危险线（MiB）<input id="nasCritical" type="number" min="128"></label>
+            <label>全服缓存并发<input id="nasDownloads" type="number" min="1" max="16"></label>
+            <label>插件转码并发<input id="nasTranscodes" type="number" min="1" max="16"></label>
+            <label>恢复等待（秒）<input id="nasRecovery" type="number" min="5" max="300"></label>
+            <p>低于预警线时各限 1 路，低于预警线一半时暂停新增缓存和转码。危险时停止预取，拒绝新增播放。已缓存循环继续播放。</p>
+            <button id="saveGuard" type="button">保存服务器设置</button>
+            <p id="guardResult" role="status"></p>
+          </details>
+          <label>播放设备内存保护<input type="checkbox" id="deviceGuard"></label>
+          <label>设备预算<select id="deviceMb">
+            <option value="0">自动估算</option><option value="512">512 MiB</option>
+            <option value="1024">1 GiB</option><option value="2048">2 GiB</option>
+            <option value="4096">4 GiB</option><option value="8192">8 GiB</option>
+            <option value="16384">16 GiB</option>
+          </select></label>
+          <p id="deviceStatus"></p>
+          <p>预算按分辨率估算解码和缓冲开销，剩余空间用于片段缓存。浏览器无法精确读取设备可用内存。</p>
+        </section>
         <section class="cachePanel" aria-labelledby="cacheHeading">
           <h3 id="cacheHeading">缓存管理</h3>
           <strong id="cacheTotal"></strong>

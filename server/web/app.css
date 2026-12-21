@@ -401,3 +401,12 @@ select option { background: #1b222b; }
 #cleanResult { margin: 9px 0 0; }
 
 .filmPage + .filmPage { margin-top: 22px; }
+
+.guardPanel summary { cursor: pointer; padding: 10px 0; font-size: 14px; }
+.guardPanel p { line-height: 1.55; white-space: pre-line; margin: 6px 0; }
+.guardPanel input[type=number] { width: 90px; height: 32px; border: 1px solid var(--line); background: #202933; color: white; padding: 4px; border-radius: 6px; }
+#nasState { color: var(--accent); font-size: 15px; }
+#nasState[data-level="1"] { color: #ffcd78; }
+#nasState:is([data-level="2"],[data-level="3"]) { color: #ff9289; }
+#saveGuard { width: 100%; padding: 9px; border-radius: 9px; background: #213a36; color: var(--accent); }
+.panel header { position: sticky; top: -1px; background: #191f27; z-index: 1; }

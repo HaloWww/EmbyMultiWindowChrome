@@ -2,3 +2,5 @@ logs/
 /analysis/offline-loop-results.json
 /server/bin/
 /server/obj/
+/tests/guard/bin/
+/tests/guard/obj/
