@@ -93,6 +93,13 @@ async function run(engine) {
         await page.tap('#fullscreen');
         await page.waitForSelector('#stage.is-fullscreen');
         await checkControls(count);
+        if (engine === 'chromium') {
+            await page.tap('#newWindow');
+            await page.keyboard.press('Escape');
+            assert.ok(await page.isHidden('#picker'));
+            assert.ok(await page.evaluate(() => document.fullscreenElement === document.querySelector('#stage')));
+            await controls();
+        }
         const full = await bounds();
         assert.equal(full[0].top, 0, 'The toolbar must not reserve a row in fullscreen');
         assert.equal(full.at(-1).bottom, await page.evaluate(() => innerHeight));
@@ -276,6 +283,24 @@ async function run(engine) {
         await playing(2);
         await page.setViewportSize({width: 390, height: 844});
         await controls();
+        // Re-selecting an existing film changes order only. Neither video should reload.
+        await page.evaluate(() => {
+            window.orderCheck = [...document.querySelectorAll('.tile video')].map(v => [v, v.src, v.currentTime]);
+        });
+        for (const index of [1, 2]) {
+            await controls();
+            await page.tap('#newWindow');
+            await film(index).tap();
+            await film(index).tap();
+            assert.equal(await page.innerText('#watch'), '应用并播放');
+            await page.tap('#watch');
+            await page.waitForFunction(i => document.querySelector('.tile:last-child video') === orderCheck[i - 1][0], index);
+            await playing(2);
+            assert.ok(await page.evaluate(() => orderCheck.every(([v, src, time]) =>
+                v.isConnected && v.src === src && v.currentTime >= time)));
+        }
+        await page.evaluate(() => { delete window.orderCheck; });
+        await controls();
         await snap('dual');
         await checkFullscreen(2);
         await checkDualZoom();
@@ -346,7 +371,19 @@ async function run(engine) {
             await page.mouse.click(620, 102, {button: 'right'});
             assert.equal(await page.innerText('#paneName'), await tiles.nth(1).getAttribute('aria-label'));
             await page.click('#paneMenu [data-action=zoom]');
-            await tiles.nth(1).locator('.embyPortraitFitClose').tap();
+            await tiles.nth(1).locator('.embyPortraitFitPanel').waitFor();
+            assert.ok(await tiles.nth(1).evaluate(tile => {
+                const close = tile.querySelector('.close');
+                close.focus();
+                return document.activeElement !== close;
+            }));
+            await page.mouse.click(180, 102, {button: 'right'});
+            await page.waitForSelector('#paneMenu');
+            await page.keyboard.press('Escape');
+            assert.ok(await page.isHidden('#paneMenu'));
+            assert.ok(await zoomPanel.isVisible());
+            await page.keyboard.press('Escape');
+            await zoomPanel.waitFor({state: 'hidden'});
             await playing(4);
         }
         // Short panes must keep the active targets separate, including on the top row.

@@ -66,6 +66,8 @@
     let linked = false, targetKey, pending = Promise.resolve();
     let library = '', catalogRequest, searchTimer, startIndex, adding, hasHighlights = true;
     const selected = new Map();
+    let applyingSelection = null;
+    let receivedWhileEditing = false;
     const visible = new Map();
     const pageSize = 36;
     function makeClient({token, userId} = {}) {
@@ -83,7 +85,7 @@
             },
             async request(path, options = {}) {
                 const headers = {
-                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.5',
+                    'X-Emby-Client': 'Emby Multi Window', 'X-Emby-Client-Version': '1.4.6',
                     'X-Emby-Device-Id': options.deviceId || deviceId,
                     'X-Emby-Device-Name': matchMedia('(pointer: coarse)').matches ? 'Mobile browser' : 'Web browser'
                 };
@@ -221,19 +223,25 @@
         if (items.some(slot => String(slot.item.Id) === String(itemId))) throw new Error('这部影片已在多画面中。');
         if (items.length >= 4) throw new Error('已满四路，请关闭一路或新建窗口。');
         const controller = adding = new AbortController();
+        if (!$('picker').hidden) updateSelection();
         try {
             const payload = await window.MultiWindowPlayback.prepare(client, itemId, controller.signal);
             if (controller.signal.aborted) throw new Error('已取消加入。');
             if (Number.isSafeInteger(positionTicks) && positionTicks >= 0) {
                 payload.startPositionTicks = positionTicks;
             }
-            if (!$('options').hidden) closeOptions();
-            closePicker();
+            const keepDraft = !$('picker').hidden && (selectionChanged(items) || !$('options').hidden);
+            if (!keepDraft) {
+                if (!$('options').hidden) closeOptions();
+                closePicker();
+            }
             $('connecting').hidden = true;
             const joined = await player.add(payload);
             if (!joined || controller.signal.aborted) throw new Error('已取消加入。');
+            if (keepDraft && !$('picker').hidden) receivedWhileEditing = true;
         } finally {
             adding = null;
+            if (client && !$('picker').hidden) updateSelection();
         }
     }
 
@@ -253,7 +261,7 @@
                     $('welcome').hidden = false;
                     $('loginError').textContent = error.message;
                 } else {
-                    if (!player.items().length) openPicker();
+                    if (!player.items().length && $('picker').hidden) openPicker();
                     player.toast(error.message || '影片添加失败。', 4800);
                 }
             }).finally(() => { $('connecting').hidden = true; });
@@ -368,6 +376,10 @@
         $('results').append(card);
     }
 
+    function selectionChanged(playing, ids = Array.from(selected.keys())) {
+        return playing.length !== ids.length || playing.some((slot, i) => slot.item.Id !== ids[i]);
+    }
+
     function updateSelection() {
         const ids = Array.from(selected.keys());
         for (const [id, card] of visible) {
@@ -396,7 +408,14 @@
         $('count').textContent = ids.length + ' / 4';
         $('watch').disabled = !ids.length || Boolean(adding);
         const playing = player.items();
-        const changed = playing.length !== ids.length || playing.some(slot => !selected.has(slot.item.Id));
+        const changed = selectionChanged(playing, ids);
+        const notice = $('selectionNotice');
+        notice.hidden = !receivedWhileEditing || !changed;
+        if (!notice.hidden) {
+            const removed = playing.filter(slot => !selected.has(slot.item.Id)).map(slot => title(slot.item));
+            notice.textContent = '已从 Emby 加入影片，保留了你的选择。' +
+                (removed.length ? '应用后将关闭：' + removed.join('、') : '');
+        }
         $('watch').querySelector('span').textContent = adding ? '准备中…' :
             !playing.length ? '开始播放' : changed ? '应用并播放' : '返回播放';
         $('cancel').title = changed ? '取消更改' : '关闭选片';
@@ -470,6 +489,7 @@
 
     function openPicker() {
         closePaneMenu();
+        receivedWhileEditing = false;
         selected.clear();
         for (const {item} of player.items()) selected.set(item.Id, item);
         $('picker').hidden = false;
@@ -495,19 +515,35 @@
             // Leave unsaved edits intact, including a first selection that has
             // not started playback. An unchanged group can keep playing in view.
             const items = player.items();
-            if (!$('picker').hidden && $('options').hidden && items.length && items.length === selected.size &&
-                items.every(slot => selected.has(slot.item.Id))) closePicker();
+            if (!$('picker').hidden && $('options').hidden && items.length && !selectionChanged(items)) closePicker();
             player.toast(itemId == null ? '已新建播放窗口。' : '已在另一窗口播放。');
         } catch (error) {
             if (current === client) player.toast(error.message || '无法新建窗口，请重试。', 4800);
         }
     }
+    // player.items() follows DOM order. Move existing tiles without recreating
+    // videos, changing stream URLs or starting new playback sessions.
+    function applyOrder(ids) {
+        const tiles = Array.from(grid.children);
+        const byId = new Map(player.items().map((slot, i) => [slot.item.Id, tiles[i]]));
+        let before = null;
+        for (const id of ids.slice().reverse()) {
+            const tile = byId.get(id);
+            if (!tile) continue; // An individual stream may have failed to join.
+            if (tile.nextElementSibling !== before) {
+                if (grid.moveBefore) grid.moveBefore(tile, before);
+                else grid.insertBefore(tile, before);
+            }
+            before = tile;
+        }
+    }
     async function watch() {
         if (adding || !client || !selected.size) return;
-        const controller = adding = new AbortController();
+        const controller = applyingSelection = adding = new AbortController();
         updateSelection();
         const existing = player.items();
-        const pending = Array.from(selected.keys()).filter(id => !existing.some(slot => slot.item.Id === id));
+        const ids = Array.from(selected.keys());
+        const pending = ids.filter(id => !existing.some(slot => slot.item.Id === id));
         try {
             // Negotiate first so inaccessible replacements don't stop existing playback.
             const payloads = await Promise.all(pending.map(id =>
@@ -519,6 +555,7 @@
             closePicker();
             const joined = await Promise.allSettled(payloads.map(payload => player.add(payload)));
             if (controller.signal.aborted) return;
+            applyOrder(ids);
             const failed = joined.find(result => result.status === 'rejected');
             if (failed) player.toast(failed.reason.message || '部分影片无法播放。', 4800);
         } catch (error) {
@@ -527,7 +564,7 @@
                 controller.abort();
             }
         } finally {
-            adding = null;
+            applyingSelection = adding = null;
             if (client && !player.items().length && $('picker').hidden) openPicker();
             if (client && !$('picker').hidden) updateSelection();
         }
@@ -546,6 +583,7 @@
     }
     function refreshPaneButtons() {
         if (menuTile && !menuTile.isConnected) closePaneMenu();
+        if (menuTile) updateMoveButtons(menuTile);
         for (const tile of grid.querySelectorAll('.tile')) {
             if (tile.querySelector('.pane-more')) continue;
             const more = document.createElement('button');
@@ -574,6 +612,10 @@
         trigger.setAttribute('aria-expanded', 'false');
         if (restore && trigger.isConnected) trigger.focus({preventScroll: true});
     }
+    function updateMoveButtons(tile) {
+        menu.querySelector('[data-action="previous"]').disabled = !tile.previousElementSibling;
+        menu.querySelector('[data-action="next"]').disabled = !tile.nextElementSibling;
+    }
     function openPaneMenu(tile, x, y, above) {
         closePaneMenu();
         activateTile(tile);
@@ -585,8 +627,7 @@
         select.replaceChildren(...Array.from(source.options, option => option.cloneNode(true)));
         select.value = source.value;
         select.parentElement.hidden = source.disabled;
-        menu.querySelector('[data-action="previous"]').disabled = !tile.previousElementSibling;
-        menu.querySelector('[data-action="next"]').disabled = !tile.nextElementSibling;
+        updateMoveButtons(tile);
         menu.querySelector('[data-action="zoom"]').disabled = !tile.querySelector('.embyPortraitFitToggle');
         menu.hidden = false;
         const left = above ? x - menu.offsetWidth : x;
@@ -633,7 +674,12 @@
             event.target.closest('.pane-more') !== menuTile.querySelector('.pane-more')) closePaneMenu();
     }, true);
     document.addEventListener('focusin', event => {
-        if (menuTile && !menu.contains(event.target) && event.target !== menuTile.querySelector('.pane-more')) closePaneMenu();
+        if (!menuTile || menu.contains(event.target) || event.target === menuTile.querySelector('.pane-more')) return;
+        // Returning from Emby can restore focus to the first tile without a
+        // relatedTarget. Keep the open menu anchored to the original tile.
+        if (!event.relatedTarget && grid.contains(event.target)) {
+            menu.querySelector('label:not([hidden]) select, button:enabled')?.focus({preventScroll: true});
+        } else closePaneMenu();
     });
     window.addEventListener('resize', () => closePaneMenu());
     for (const name of ['pointermove', 'pointerdown', 'focusin']) {
@@ -657,7 +703,7 @@
     function back() {
         if (!$('options').hidden) closeOptions();
         else if (!$('picker').hidden && player.items().length) {
-            adding?.abort();
+            applyingSelection?.abort();
             closePicker();
         }
     }
@@ -689,13 +735,20 @@
         $('done').focus();
     };
     $('options').onclick = event => { if (event.target === $('options')) closeOptions(); };
+    // Handle the top overlay before the zoom editor's document capture listener.
+    window.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.isComposing) return;
+        const optionsOpen = !$('options').hidden;
+        const pickerOpen = !$('picker').hidden;
+        if (menu.hidden && !optionsOpen && !pickerOpen) return;
+        event.stopImmediatePropagation();
+        if (event.repeat) return;
+        if (pickerOpen && !optionsOpen && event.target === $('search') && $('search').value) return;
+        event.preventDefault();
+        if (!menu.hidden) closePaneMenu(true);
+        else back();
+    }, true);
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && !$('paneMenu').hidden) {
-            event.preventDefault();
-            closePaneMenu(true);
-            return;
-        }
-        if (event.key === 'Escape' && (!$('options').hidden || !document.fullscreenElement) && event.target !== $('search')) back();
         if (!$('picker').hidden || !$('welcome').hidden || !$('options').hidden || !menu.hidden) event.stopImmediatePropagation();
     });
     $('defaultMuted').checked = preferences.defaultMuted !== false;

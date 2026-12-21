@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 plugin=Emby.Plugins.MultiWindow.dll
 # Cache version of the Emby Web entry scripts.
-version=1.4.5
+version=1.4.6
 data=${EMBY_DATA_DIR:-/var/lib/emby}
 index="${EMBY_WEB_DIR:-/opt/emby-server/system/dashboard-ui}/index.html"
 base=${EMBY_LOCAL_URL:-http://127.0.0.1:8096}

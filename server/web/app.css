@@ -134,6 +134,16 @@ select option { background: #1b222b; }
 #feedback { text-align: center; color: var(--muted); padding: 32px 0; }
 #feedback:empty { display: none; }
 #more { display: block; margin: 24px auto 0; }
+#selectionNotice {
+    flex: none;
+    max-height: 18vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    padding: 6px var(--gutter);
+    font-size: 13px;
+    color: var(--accent);
+    background: #1b302e;
+}
 #picker footer {
     padding-bottom: calc(16px + env(safe-area-inset-bottom));
     border-top: 1px solid var(--line);
@@ -258,7 +268,11 @@ select option { background: #1b222b; }
     max-height: calc(100% - 10px - var(--stacked-inset, 0px));
     max-width: calc(100% - 12px);
 }
-#stage .tile:has(.embyPortraitFitToggle[aria-expanded=true]) :is(.title,.drag-handle,.close,.controls,.embyPortraitFitToggle),
+#stage .tile:has(.embyPortraitFitToggle[aria-expanded=true]) :is(.title,.drag-handle,.close,.controls,.embyPortraitFitToggle) {
+    /* Opacity alone leaves the hidden Close button in the tab order. */
+    visibility: hidden;
+    pointer-events: none;
+}
 #stage #grid.pointing .tile:not(.current-pane) :is(.title,.drag-handle,.close,.controls,.embyPortraitFitToggle),
 #stage #grid.pointing .tile:not(.current-pane) .status:is([data-phase="memory-ready"],[data-phase="clip-cache"]) {
     opacity: 0;
